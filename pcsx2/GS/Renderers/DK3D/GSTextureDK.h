@@ -45,14 +45,17 @@ public:
 	static DkImageFormat LookupFormat(Format format, bool& is_depth);
 
 private:
-	GSTextureDK(DkDevice device, GSDeviceDK* device_dk, DkMemBlock memblock, u32 block_size, u32 block_flags,
-		Usage usage, Format format, int width, int height, int levels, DkImageFormat dk_format, bool is_depth);
+	GSTextureDK(DkDevice device, GSDeviceDK* device_dk, DkMemBlock memblock, u32 block_offset, u32 block_size,
+		u32 block_flags, bool shared_block, Usage usage, Format format, int width, int height, int levels,
+		DkImageFormat dk_format, bool is_depth);
 
 	DkDevice m_device = nullptr;
 	GSDeviceDK* m_device_dk = nullptr;
 	DkMemBlock m_memblock = nullptr;
+	u32 m_block_offset = 0;
 	u32 m_block_size = 0;
 	u32 m_block_flags = 0;
+	bool m_shared_block = false; // m_memblock holds other textures too
 	DkImage m_image{};
 	DkImageDescriptor m_descriptor{};
 	DkImageFormat m_dk_format = DkImageFormat_None;

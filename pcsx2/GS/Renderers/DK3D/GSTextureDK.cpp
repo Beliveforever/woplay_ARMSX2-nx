@@ -95,7 +95,12 @@ std::unique_ptr<GSTextureDK> GSTextureDK::Create(DkDevice device, GSDeviceDK* de
 	const u32 block_size = AlignUp(AlignUp(image_size, image_align), DK_MEMBLOCK_ALIGNMENT);
 	constexpr u32 block_flags = DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image;
 
-	DkMemBlock memblock = device_dk->AcquireMemBlock(block_size, block_flags);
+	// A compressed image is remapped on big pages (its alignment), so it keeps a block of its own.
+	const bool shared_block =
+		image_align <= DK_MEMBLOCK_ALIGNMENT && block_size <= GSDeviceDK::MAX_SHARED_TEXTURE_SIZE;
+	u32 block_offset = 0;
+	DkMemBlock memblock = shared_block ? device_dk->AcquireTextureMemory(block_size, &block_offset) :
+										 device_dk->AcquireMemBlock(block_size, block_flags);
 	if (!memblock)
 	{
 		Console.Error("DK3D: failed to allocate %u bytes for a %dx%d texture.", block_size, width, height);
@@ -103,9 +108,10 @@ std::unique_ptr<GSTextureDK> GSTextureDK::Create(DkDevice device, GSDeviceDK* de
 	}
 
 	auto tex = std::unique_ptr<GSTextureDK>(new GSTextureDK(
-		device, device_dk, memblock, block_size, block_flags, usage, format, width, height, levels, dk_format, is_depth));
+		device, device_dk, memblock, block_offset, block_size, block_flags, shared_block, usage, format, width, height,
+		levels, dk_format, is_depth));
 
-	dkImageInitialize(&tex->m_image, &layout, memblock, 0);
+	dkImageInitialize(&tex->m_image, &layout, memblock, block_offset);
 
 	// Build the sampler-side descriptor up front
 	DkImageView view;
@@ -114,13 +120,16 @@ std::unique_ptr<GSTextureDK> GSTextureDK::Create(DkDevice device, GSDeviceDK* de
 	return tex;
 }
 
-GSTextureDK::GSTextureDK(DkDevice device, GSDeviceDK* device_dk, DkMemBlock memblock, u32 block_size, u32 block_flags,
-	Usage usage, Format format, int width, int height, int levels, DkImageFormat dk_format, bool is_depth)
+GSTextureDK::GSTextureDK(DkDevice device, GSDeviceDK* device_dk, DkMemBlock memblock, u32 block_offset, u32 block_size,
+	u32 block_flags, bool shared_block, Usage usage, Format format, int width, int height, int levels,
+	DkImageFormat dk_format, bool is_depth)
 	: m_device(device)
 	, m_device_dk(device_dk)
 	, m_memblock(memblock)
+	, m_block_offset(block_offset)
 	, m_block_size(block_size)
 	, m_block_flags(block_flags)
+	, m_shared_block(shared_block)
 	, m_dk_format(dk_format)
 	, m_is_depth(is_depth)
 {
@@ -138,7 +147,9 @@ GSTextureDK::~GSTextureDK()
 {
 	if (!m_memblock)
 		return;
-	if (m_device_dk)
+	if (m_shared_block)
+		m_device_dk->ReleaseTextureMemory(m_memblock, m_block_offset, m_block_size);
+	else if (m_device_dk)
 		m_device_dk->ReleaseMemBlock(m_memblock, m_block_size, m_block_flags);
 	else
 		dkMemBlockDestroy(m_memblock);

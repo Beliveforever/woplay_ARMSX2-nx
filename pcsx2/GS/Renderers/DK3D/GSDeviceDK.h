@@ -11,6 +11,7 @@
 #include "GS/Renderers/DK3D/GSTextureDK.h"
 
 #include <deko3d.h>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -82,6 +83,13 @@ public:
 	// Pool equivalent DkMemBlocks instead of redoing them every texture
 	DkMemBlock AcquireMemBlock(u32 size, u32 flags);
 	void ReleaseMemBlock(DkMemBlock block, u32 size, u32 flags);
+
+	// Small uncompressed textures share large blocks. The GPU driver has a fixed amount of memory to track blocks in,
+	// and deko3d aborts once textures with a block each use it up.
+	static constexpr u32 TEXTURE_CHUNK_SIZE = 8 * 1024 * 1024;
+	static constexpr u32 MAX_SHARED_TEXTURE_SIZE = 1024 * 1024;
+	DkMemBlock AcquireTextureMemory(u32 size, u32* offset);
+	void ReleaseTextureMemory(DkMemBlock chunk, u32 offset, u32 size);
 #endif
 
 	void DoCopyRect(GSTexture* sTex, GSTexture* dTex, const GSVector4i& r, u32 destX, u32 destY) override;
@@ -226,6 +234,20 @@ private:
 	};
 	void PoolMemBlock(const PooledMemBlock& block);
 
+	struct TextureRange
+	{
+		DkMemBlock chunk;
+		u32 offset;
+		u32 size;
+	};
+	struct TextureChunk
+	{
+		DkMemBlock block;
+		u32 free_bytes;
+		std::map<u32, u32> free_ranges; // offset -> size, neighbours merged
+	};
+	void FreeTextureRange(const TextureRange& range);
+
 	// Buffer frame's GPU resources so the CPU can record frame N+1 while the GPU is still executing frame N.
 	struct FrameContext
 	{
@@ -233,6 +255,7 @@ private:
 		DkCmdBuf cmdbuf = nullptr;
 		std::vector<DkMemBlock> extra_cmdbuf_memblocks;
 		std::vector<PooledMemBlock> retired_memblocks;
+		std::vector<TextureRange> retired_texture_ranges;
 		DkMemBlock descriptor_memblock = nullptr;
 		DkMemBlock vertex_memblock = nullptr;
 		DkMemBlock index_memblock = nullptr;
@@ -365,6 +388,7 @@ private:
 	std::vector<PooledMemBlock> m_memblock_pool;
 	u64 m_memblock_pool_bytes = 0;
 	void DrainMemBlockPool();
+	std::vector<TextureChunk> m_texture_chunks;
 
 	DkImageView m_swapchain_view{};
 	bool m_frame_active = false;

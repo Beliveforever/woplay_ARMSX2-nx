@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -978,6 +979,9 @@ void GSDeviceDK::BeginFrameIfNeeded()
 		for (const PooledMemBlock& block : ctx.retired_memblocks)
 			PoolMemBlock(block);
 		ctx.retired_memblocks.clear();
+		for (const TextureRange& range : ctx.retired_texture_ranges)
+			FreeTextureRange(range);
+		ctx.retired_texture_ranges.clear();
 		// Frame is now complete
 		if (ctx.timestamp_written)
 		{
@@ -1566,6 +1570,7 @@ void GSDeviceDK::DestroyDeviceObjects()
 		for (const PooledMemBlock& block : ctx.retired_memblocks)
 			dkMemBlockDestroy(block.block);
 		ctx.retired_memblocks.clear();
+		ctx.retired_texture_ranges.clear();
 		if (ctx.descriptor_memblock)
 		{
 			dkMemBlockDestroy(ctx.descriptor_memblock);
@@ -1701,6 +1706,94 @@ void GSDeviceDK::DrainMemBlockPool()
 		dkMemBlockDestroy(pooled.block);
 	m_memblock_pool.clear();
 	m_memblock_pool_bytes = 0;
+
+	for (const TextureChunk& chunk : m_texture_chunks)
+		dkMemBlockDestroy(chunk.block);
+	m_texture_chunks.clear();
+}
+
+DkMemBlock GSDeviceDK::AcquireTextureMemory(u32 size, u32* offset)
+{
+	const auto take = [size, offset](TextureChunk& chunk) {
+		if (chunk.free_bytes < size)
+			return false;
+		for (auto it = chunk.free_ranges.begin(); it != chunk.free_ranges.end(); ++it)
+		{
+			if (it->second < size)
+				continue;
+
+			const u32 left = it->second - size;
+			*offset = it->first;
+			chunk.free_ranges.erase(it);
+			if (left != 0)
+				chunk.free_ranges.emplace(*offset + size, left);
+			chunk.free_bytes -= size;
+			return true;
+		}
+		return false;
+	};
+
+	for (TextureChunk& chunk : m_texture_chunks)
+	{
+		if (take(chunk))
+			return chunk.block;
+	}
+
+	DkMemBlockMaker memblock_maker;
+	dkMemBlockMakerDefaults(&memblock_maker, m_device, TEXTURE_CHUNK_SIZE);
+	memblock_maker.flags = DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image;
+	const DkMemBlock block = dkMemBlockCreate(&memblock_maker);
+	if (!block)
+		return nullptr;
+
+	m_texture_chunks.push_back({block, TEXTURE_CHUNK_SIZE, {{0, TEXTURE_CHUNK_SIZE}}});
+	take(m_texture_chunks.back());
+	return block;
+}
+
+void GSDeviceDK::ReleaseTextureMemory(DkMemBlock chunk, u32 offset, u32 size)
+{
+	FrameContext& ctx = m_frames[m_frame_index];
+	if (m_frame_active || ctx.fence_pending)
+		ctx.retired_texture_ranges.push_back({chunk, offset, size});
+	else
+		FreeTextureRange({chunk, offset, size});
+	// The bound textures are cached by pointer, which a new texture can reuse.
+	m_hw_tex_valid = false;
+}
+
+void GSDeviceDK::FreeTextureRange(const TextureRange& range)
+{
+	const auto chunk = std::find_if(m_texture_chunks.begin(), m_texture_chunks.end(),
+		[&range](const TextureChunk& c) { return c.block == range.chunk; });
+	if (chunk == m_texture_chunks.end())
+		return;
+
+	auto it = chunk->free_ranges.emplace(range.offset, range.size).first;
+	if (const auto next = std::next(it); next != chunk->free_ranges.end() && it->first + it->second == next->first)
+	{
+		it->second += next->second;
+		chunk->free_ranges.erase(next);
+	}
+	if (it != chunk->free_ranges.begin())
+	{
+		const auto prev = std::prev(it);
+		if (prev->first + prev->second == it->first)
+		{
+			prev->second += it->second;
+			chunk->free_ranges.erase(it);
+		}
+	}
+	chunk->free_bytes += range.size;
+
+	// Keep one empty chunk for the next textures.
+	if (chunk->free_bytes == TEXTURE_CHUNK_SIZE &&
+		std::count_if(m_texture_chunks.begin(), m_texture_chunks.end(),
+			[](const TextureChunk& c) { return c.free_bytes == TEXTURE_CHUNK_SIZE; }) > 1)
+	{
+		dkMemBlockDestroy(chunk->block);
+		m_texture_chunks.erase(chunk);
+	}
 }
 #endif
 
