@@ -7,8 +7,8 @@
 #        [LIBUSBHSFS_INCLUDE=<libusbhsfs/include>] [LIBUSBHSFS_LIB=<liblibusbhsfs.a>]
 #
 # The cores (switch/build-switch.sh deko3d, vulkan and opengl) travel in the NRO's romfs (emu/), with their SHA-256
-# for the launcher's copy on the SD card: switch/build-switch-all.sh builds the three, then this. So does the HOME Menu
-# forwarder that the applet mode installer packs (fwd/, forwarder.cpp): its loader and NACP (fwd/), and the icon.
+# for the launcher's copy on the SD card: switch/build-switch-all.sh builds the three, then this. So does what the HOME
+# Menu forwarders are packed from (forwarder.cpp): their loader and NACP (fwd/), and the launcher's icon.
 .SUFFIXES:
 .DEFAULT_GOAL := all
 
@@ -63,7 +63,8 @@ LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) $(LTOFLAGS) -Wl,-Map,$(
 			-Wl,--gc-sections -Wl,--build-id=none
 
 # (switch-mesa 20.1.0 first in LIBDIRS: the portlibs hold another Mesa)
-LIBS	:=	-lSDL2_ttf -lharfbuzz -lfreetype -lbz2 -lSDL2_image -lpng16 -ljpeg -lwebp -lSDL2 \
+# turbojpeg encodes the game forwarders' icons.
+LIBS	:=	-lSDL2_ttf -lharfbuzz -lfreetype -lbz2 -lSDL2_image -lpng16 -lturbojpeg -ljpeg -lwebp -lSDL2 \
 			-lEGL -lGLESv2 -lglapi -ldrm_nouveau -lcurl -lzstd -lexpat -lz \
 			$(LIBUSBHSFS_LIB) -lntfs-3g -lstdc++ -lm -lpthread -lnx
 

@@ -82,7 +82,7 @@ static const char *LAUNCHER_NRO= "sdmc:/switch/armsx2-nx2.nro";
 // (one SD card serves both consoles: the Switch's cores have a folder of their own)
 static const char *EMU_HOST_DIR= "sdmc:/switch/armsx2-nx/.emu-switch";
 static const char *LAUNCHER_NRO= "sdmc:/switch/armsx2-nx.nro";
-// The HOME Menu forwarder's config (forwarder.cpp)
+// The HOME Menu forwarders' configs (forwarder.cpp)
 static const char *FORWARDERS_DIR= "sdmc:/switch/armsx2-nx/forwarders";
 #endif
 static std::string g_launcherNroPath = LAUNCHER_NRO;
@@ -5540,11 +5540,190 @@ static void drawWrappedCentered(TTF_Font *font,int centerX,int y,int maxWidth,in
   if(!line.empty()&&drawn<maxLines) emit(line);
 }
 
+#ifndef __SWITCH2__
+static constexpr size_t SHORTCUT_ICON_COUNT=14;
+
+static std::string shortcutIconDir(){ return std::string(FORWARDERS_DIR)+"/iconpick"; }
+
+static void removeShortcutIcons(){
+  const std::string folder=shortcutIconDir();
+  for(size_t index=0;index<SHORTCUT_ICON_COUNT;index++) remove((folder+"/icon"+std::to_string(index)+".png").c_str());
+  rmdir(folder.c_str());
+}
+
+// The game's cover and what SteamGridDB has for it. False when nothing was picked.
+static bool pickShortcutIcon(Game &g,std::string &icon) {
+  std::vector<std::string> paths;
+  const std::string cover=existingCoverPath(g);
+  if(regularFileExists(cover)) paths.push_back(cover);
+  const std::string key=storeGet(g_global,"Wrapper/SteamGridDBKey","");
+  if(!key.empty()){
+    mkdir(FORWARDERS_DIR,0777); mkdir(shortcutIconDir().c_str(),0777);
+    std::atomic_bool cancel{false}; int result=GRIDDB_OK;
+    long id=strtol(storeGet(g_global,artworkKey(g,"GameId").c_str(),"0"),nullptr,10);
+    std::vector<std::string> icons;
+    runBusyTask("Fetching icons from SteamGridDB",g.title,[&]{
+      if(id<=0){
+        std::vector<GridDbGameResult> matches;
+        result=griddb_search_games(key,g.title,matches,&cancel);
+        if(result==GRIDDB_OK) id=matches.front().id;
+      }
+      if(result==GRIDDB_OK) result=griddb_fetch_icons(key,id,shortcutIconDir(),SHORTCUT_ICON_COUNT,icons,&cancel);
+    },&cancel);
+    if(cancel.load(std::memory_order_acquire)) return false;
+    paths.insert(paths.end(),icons.begin(),icons.end());
+    if(result!=GRIDDB_OK&&result!=GRIDDB_NOT_FOUND){
+      toastStatic(gridDbErrorText(result));
+      if(paths.empty()) return false;
+    }
+  }
+  if(paths.empty()){ toastStatic("No icon found - add a SteamGridDB key or download a cover first"); return false; }
+  const int n=(int)paths.size();
+  const int cols=std::min(n,5),rows=(n+cols-1)/cols;
+  const int gap=24,top=topBarH()+32,bottom=SH-settingsFooterReserve()-12;
+  const int cell=std::max(72,std::min({200,(SW-96-(cols-1)*gap)/cols,(bottom-top-(rows-1)*gap)/rows}));
+  const int x0=(SW-(cols*cell+(cols-1)*gap))/2,y0=top+std::max(0,(bottom-top-rows*cell-(rows-1)*gap)/2);
+  const auto cellRect=[&](int index)->SDL_Rect{ return {x0+index%cols*(cell+gap),y0+index/cols*(cell+gap),cell,cell}; };
+  std::vector<SDL_Texture*> textures;
+  for(const auto &path:paths) textures.push_back(loadScaledTexture(path,cell,cell));
+  int sel=0,chosen=-1; bool done=false; beginScreenFx();
+  while(!done&&beginUiFrame()){
+    SDL_Event event; navRepeat();
+    while(!done&&pollUiEvent(event)){
+      pumpStick(event); int tx=0,ty=0; const TouchKind touch=touchFeed(event,&tx,&ty);
+      if(touch==TOUCH_SCROLL_UP){ sel=std::min(n-1,sel+cols); continue; }
+      if(touch==TOUCH_SCROLL_DOWN){ sel=std::max(0,sel-cols); continue; }
+      if(touch==TOUCH_TAP){
+        const SDL_Point point{tx,ty};
+        for(int index=0;index<n;index++){
+          const SDL_Rect rect=cellRect(index);
+          if(SDL_PointInRect(&point,&rect)){ sel=chosen=index; done=true; }
+        }
+        if(ty>=SH-48) done=true;
+        continue;
+      }
+      if(event.type!=SDL_CONTROLLERBUTTONDOWN) continue;
+      switch(event.cbutton.button){
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: sel=(sel+1)%n; break;
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: sel=(sel+n-1)%n; break;
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: sel=(sel+cols)%n; break;
+        case SDL_CONTROLLER_BUTTON_DPAD_UP: sel=(sel+n-cols)%n; break;
+        case BTN_CONFIRM: chosen=sel; done=true; break;
+        case BTN_CANCEL: done=true; break;
+      }
+    }
+    clearUiBackground();
+    drawLocalizedHeader("Choose an icon",g.title.c_str());
+    for(int index=0;index<n;index++) drawArtworkPreview(textures[index],cellRect(index),index==sel);
+    FootItem footer[]={{"A","Use icon"},{"B","Back"}};
+    drawFooterHints(footer,2,SH-26);
+    drawFadeIn(); SDL_RenderPresent(g_ren); waitForNextFrame();
+  }
+  for(SDL_Texture *texture:textures) if(texture) SDL_DestroyTexture(texture);
+  if(chosen<0) return false;
+  icon=paths[chosen];
+  return true;
+}
+
+// A HOME Menu shortcut that starts this game: its icon, name and author, then Create.
+static void createGameShortcut(Game &g) {
+  enum Item { ICON,NAME,AUTHOR,CREATE };
+  std::string name=g.title,author="PalindromicBreadLoaf & naga",icon=existingCoverPath(g);
+  if(!regularFileExists(icon)) icon.clear();
+  const GameDetailLayout layout=gameDetailLayout();
+  const int iconSize=layout.preview.w;
+  const SDL_Rect iconRect={layout.preview.x,layout.preview.y+(layout.preview.h-iconSize)/2,iconSize,iconSize};
+  const SDL_Rect panel={layout.content.x,layout.content.y+std::max(0,(layout.content.h-360)/2),layout.content.w,360};
+  const int x=panel.x+14,width=panel.w-28;
+  const SDL_Rect rects[]={iconRect,{x,panel.y+26,width,86},{x,panel.y+124,width,86},{x,panel.y+242,width,68}};
+  SDL_Texture *iconTexture=icon.empty()?nullptr:loadScaledTexture(icon,iconSize,iconSize);
+  int sel=ICON; bool done=false; beginScreenFx();
+  const auto edit=[](const char *header,std::string &value){
+    char text[256];
+    if(promptText(tr(header),value.c_str(),text,sizeof(text))) value=text;
+  };
+  const auto create=[&]{
+    if(icon.empty()){ toastStatic("Pick an icon first"); return; }
+    // (the shortcut finds the game by its library key)
+    saveLibraryIdentities();
+    const std::string launcherNro=resolveLauncherPath(g_launcherNroPath.c_str());
+    char error[512]{}; bool created=false;
+    runBusyTask("Creating HOME shortcut",g.title,[&]{
+      created=forwarder_create_game(launcherNro,g.key,name,author,icon,error,sizeof(error));
+    });
+    launcherLog("HOME Menu shortcut for %s (%s): %s",g.title.c_str(),g.key.c_str(),created?"installed":error);
+    if(created){ toastStatic("HOME shortcut installed"); done=true; }
+    else modalMessage(uiText("Shortcut failed").c_str(),{error[0]?std::string(error):uiText("Unknown error")});
+  };
+  const auto activate=[&]{
+    if(sel==ICON){
+      if(pickShortcutIcon(g,icon)){
+        if(iconTexture) SDL_DestroyTexture(iconTexture);
+        iconTexture=loadScaledTexture(icon,iconSize,iconSize);
+      }
+    } else if(sel==NAME) edit("Name",name);
+    else if(sel==AUTHOR) edit("Author",author);
+    else create();
+    beginScreenFx();
+  };
+  while(!done&&beginUiFrame()){
+    SDL_Event event; navRepeat();
+    while(!done&&pollUiEvent(event)){
+      pumpStick(event); int tx=0,ty=0;
+      if(touchFeed(event,&tx,&ty)==TOUCH_TAP){
+        const SDL_Point point{tx,ty};
+        if(ty>=SH-48) done=true;
+        else for(int item=ICON;item<=CREATE;item++) if(SDL_PointInRect(&point,&rects[item])){ sel=item; activate(); break; }
+        continue;
+      }
+      if(event.type!=SDL_CONTROLLERBUTTONDOWN) continue;
+      switch(event.cbutton.button){
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: sel=ICON; break;
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: if(sel==ICON) sel=NAME; break;
+        case SDL_CONTROLLER_BUTTON_DPAD_UP: sel=sel<=NAME?CREATE:sel-1; break;
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: sel=sel==CREATE?NAME:sel+1; break;
+        case BTN_CONFIRM: activate(); break;
+        case BTN_CANCEL: done=true; break;
+      }
+    }
+    clearUiBackground();
+    drawLocalizedHeader("Create HOME shortcut",g.title.c_str());
+    drawArtworkPreview(iconTexture,iconRect,sel==ICON);
+    drawTextC(g_font_sm,iconRect.x+iconSize/2,iconRect.y+iconSize+20,tr("Icon"),sel==ICON?COL_VAL:COL_DIM);
+    glassPanel(panel.x,panel.y,panel.w,panel.h);
+    for(int item=NAME;item<=CREATE;item++){
+      const SDL_Rect &rect=rects[item]; const SDL_Color color=sel==item?COL_VAL:COL_TXT;
+      drawButtonPanel(rect.x,rect.y,rect.w,rect.h,sel==item);
+      if(item==CREATE){
+        drawTextC(g_font,rect.x+rect.w/2,rect.y+(rect.h-fontHeight(g_font))/2,tr("Create shortcut"),color);
+        continue;
+      }
+      drawText(g_font_sm,rect.x+18,rect.y+10,tr(item==NAME?"Name":"Author"),COL_HI);
+      drawScrollTextL(g_font,rect.x+18,rect.y+40,rect.w-36,(item==NAME?name:author).c_str(),color);
+    }
+    FootItem footer[]={{"A",sel==ICON?"Choose":sel==CREATE?"Create shortcut":"Edit"},{"B","Back"}};
+    drawFooterHints(footer,2,SH-26);
+    drawFadeIn(); SDL_RenderPresent(g_ren); waitForNextFrame();
+  }
+  if(iconTexture) SDL_DestroyTexture(iconTexture);
+  removeShortcutIcons();
+}
+#endif
+
 static const char *GAME_MENU_ITEMS[]={"Launch","Game settings","Rename game","Cover settings",
+#ifndef __SWITCH2__
+  "Create HOME shortcut",
+#endif
   "Favorite","Clear game settings","Delete game"};
-static constexpr int GAME_MENU_COUNT=7;
-// Everything from this index down is destructive and sits in its own group.
-static constexpr int GAME_MENU_MANAGE_FIRST=5;
+enum GameMenuItem {
+  GAME_MENU_LAUNCH,GAME_MENU_SETTINGS,GAME_MENU_RENAME,GAME_MENU_COVER,
+#ifndef __SWITCH2__
+  GAME_MENU_SHORTCUT,
+#endif
+  GAME_MENU_FAVORITE,GAME_MENU_CLEAR,GAME_MENU_DELETE,GAME_MENU_COUNT,
+  // Everything from this index down is destructive and sits in its own group.
+  GAME_MENU_MANAGE_FIRST=GAME_MENU_CLEAR
+};
 struct GameMenuLayout {
   GameDetailLayout detail;
   int start,rowHeight;
@@ -5571,13 +5750,16 @@ static void drawGameMenu(Game &game,int selection){
   drawRowHighlight(menu.x,(int)g_hy,menu.w,layout.rowHeight-4);
   for(int index=0;index<GAME_MENU_COUNT;index++){
     const bool current=index==selection;
-    const bool submenu=index==1||index==3;
-    const SDL_Color color=index==GAME_MENU_COUNT-1?(SDL_Color){238,135,135,255}:(current?COL_VAL:COL_TXT);
+    bool submenu=index==GAME_MENU_SETTINGS||index==GAME_MENU_COVER;
+#ifndef __SWITCH2__
+    submenu=submenu||index==GAME_MENU_SHORTCUT;
+#endif
+    const SDL_Color color=index==GAME_MENU_DELETE?(SDL_Color){238,135,135,255}:(current?COL_VAL:COL_TXT);
     drawSettingsRowText(tr(GAME_MENU_ITEMS[index]),submenu?">":"",layout.rowY(index),menu.w,
                         menu.x+24,menu.x+menu.w-24,current,color,current?COL_VAL:COL_DIM,false,
-                        layout.rowHeight,index==4?rowSwitch(g_favorites.count(game.key)!=0):RowSwitch::None);
+                        layout.rowHeight,index==GAME_MENU_FAVORITE?rowSwitch(g_favorites.count(game.key)!=0):RowSwitch::None);
   }
-  FootItem footer[]={{"A",selection==0?"Launch":"Select"},{"B","Back"}};
+  FootItem footer[]={{"A",selection==GAME_MENU_LAUNCH?"Launch":"Select"},{"B","Back"}};
   drawFooterHints(footer,2,SH-26);
 }
 
@@ -5615,8 +5797,8 @@ static int perGameMenu(Game &g) {
         case SDL_CONTROLLER_BUTTON_DPAD_DOWN: sel=(sel+1)%n; break;
         case BTN_CANCEL: return 0;
         case BTN_CONFIRM:
-          if(sel==0) return 1;
-          else if(sel==1){
+          if(sel==GAME_MENU_LAUNCH) return 1;
+          else if(sel==GAME_MENU_SETTINGS){
             g_active=&g_game;
             runSettingsRoot(g.title.c_str());
             g_active=&g_global;
@@ -5630,7 +5812,7 @@ static int perGameMenu(Game &g) {
             if(!saved) modalMessageStatic("Game settings",{"Could not save the per-game settings."});
             beginScreenFx();
           }
-          else if(sel==2){
+          else if(sel==GAME_MENU_RENAME){
             char buf[128];
             if(promptText("Rename game", g.title.c_str(), buf, sizeof(buf))){
               g.title = buf;
@@ -5640,18 +5822,21 @@ static int perGameMenu(Game &g) {
               storeSave(g_titles, TITLES_INI);
             }
           }
-          else if(sel==3){ coverSettings(g); beginScreenFx(); }
-          else if(sel==4){
+          else if(sel==GAME_MENU_COVER){ coverSettings(g); beginScreenFx(); }
+#ifndef __SWITCH2__
+          else if(sel==GAME_MENU_SHORTCUT){ createGameShortcut(g); beginScreenFx(); }
+#endif
+          else if(sel==GAME_MENU_FAVORITE){
             if(!g_favorites.erase(g.key)) g_favorites.insert(g.key);
             saveLibraryOrganization(); rebuildVisibleGames(); beginScreenFx();
           }
-          else if(sel==5&&confirmBoxStatic("Clear game settings?",{"This game's settings return to the global settings."})){
+          else if(sel==GAME_MENU_CLEAR&&confirmBoxStatic("Clear game settings?",{"This game's settings return to the global settings."})){
             g_game.kv.clear(); remove(gp.c_str());
             if(!g.pathKey.empty()) remove(pathGp.c_str());
             if(g.legacyUnique&&!g.legacyKey.empty()) remove(legacyGp.c_str());
             g.hasCfg=false; toastStatic("Game settings cleared"); beginScreenFx();
           }
-          else if(sel==6){
+          else if(sel==GAME_MENU_DELETE){
             if(confirmBox(uiText("Delete game?").c_str(), { g.title, "", uiText("This permanently deletes the game file from"),
                                             uiText("its storage device. This cannot be undone.") })){
               if(remove(g.path.c_str())!=0){
@@ -6423,6 +6608,29 @@ static void runAppletInstaller() {
     drawFadeIn(); SDL_RenderPresent(g_ren); waitForNextFrame();
   }
 }
+
+// A game's HOME Menu shortcut shows a black screen, not the library, until the game starts.
+static void renderShortcutBootWait() {
+  SDL_RenderSetClipRect(g_ren,nullptr);
+  SDL_SetRenderDrawColor(g_ren,0,0,0,255);
+  SDL_RenderClear(g_ren);
+  SDL_RenderPresent(g_ren);
+}
+
+// The folder the game was last in goes first: its shortcut does not wait for the others.
+static std::vector<std::string> shortcutScanOrder(std::vector<std::string> sources,const std::string &key) {
+  for(const auto &record:g_libraryIdentities) if(record.id==key)
+    std::stable_partition(sources.begin(),sources.end(),
+                          [&](const std::string &source){ return pathAtOrBelow(record.canonicalPath,source); });
+  return sources;
+}
+
+static bool usbSourceMissing(const std::vector<std::string> &sources) {
+  return std::any_of(sources.begin(),sources.end(),[](const std::string &source){
+    struct stat info{};
+    return source.rfind("ums",0)==0&&stat(source.c_str(),&info)!=0;
+  });
+}
 #endif
 
 int main(int argc, char **argv){
@@ -6437,6 +6645,12 @@ int main(int argc, char **argv){
     if(!resolvedLauncherPath.empty()) g_launcherNroPath=resolvedLauncherPath;
   }
   launcherLog("launcher NRO: %s",g_launcherNroPath.c_str());
+#ifndef __SWITCH2__
+  // A game's HOME Menu shortcut (forwarder.cpp): -g and the game's library key
+  std::string shortcutKey;
+  for(int index=1;index+1<argc;index++) if(!strcmp(argv[index],"-g")){ shortcutKey=argv[index+1]; break; }
+  if(!shortcutKey.empty()) launcherLog("HOME Menu shortcut: %s",shortcutKey.c_str());
+#endif
   std::string updateRecoveryError;
   const bool updateRecoveryOk=LauncherUpdate_RecoverInstallation(g_launcherNroPath,updateRecoveryError);
   if(R_FAILED(romfsInit())){ launcherLog("romfsInit failed"); closeLauncherLog(); return 1; }
@@ -6483,6 +6697,9 @@ int main(int argc, char **argv){
   // Establishes the fixed 1280x720 logical space; must run before the fonts and
   // the render-to-texture glyph/flag builders read g_uiScale.
   configureLauncherScale();
+#ifndef __SWITCH2__
+  if(!shortcutKey.empty()) renderShortcutBootWait();
+#endif
   if(SDL_Surface *logo=IMG_Load("romfs:/logo.png")){ g_logo=SDL_CreateTextureFromSurface(g_ren,logo); SDL_FreeSurface(logo); }
   makeFlags();
   for(int index=0;index<SDL_NumJoysticks();index++) if(SDL_IsGameController(index)){ openController(index); break; }
@@ -6557,7 +6774,11 @@ int main(int argc, char **argv){
   std::vector<std::string> gamePaths=loadGameSources();
   for(const auto &path:gamePaths) launcherLog("game folder: %s",path.c_str());
   LauncherUpdate_SetWakeCallback(updaterWake,nullptr);
+#ifdef __SWITCH2__
   scanGames(gamePaths);
+#else
+  scanGames(shortcutScanOrder(gamePaths,shortcutKey));
+#endif
 
   if(!biosPresent()) modalMessage(uiText("No PS2 BIOS found").c_str(),{uiText("Copy a PS2 BIOS dump into:"),
     toEmu(BIOS_DIR),"",uiText("Games will not boot until you add one.")});
@@ -6595,8 +6816,13 @@ int main(int argc, char **argv){
     running=false;
   };
 
-  if(g_griddbReady&&strcmp(storeGet(g_global,"Wrapper/CheckUpdatesAtBoot","true"),"false")!=0)
-    LauncherUpdate_StartCheck(installedReleaseTag());
+  bool checkUpdates=g_griddbReady&&strcmp(storeGet(g_global,"Wrapper/CheckUpdatesAtBoot","true"),"false")!=0;
+#ifndef __SWITCH2__
+  bool shortcutPending=!shortcutKey.empty();
+  const Uint32 shortcutDeadline=SDL_GetTicks()+15000;
+  if(shortcutPending) checkUpdates=false;
+#endif
+  if(checkUpdates) LauncherUpdate_StartCheck(installedReleaseTag());
 #ifdef __SWITCH2__
   // Minus: the highlighted game with another Nintendo Switch or Switch 2 console as one of its players
   auto requestGameShare=[&](Game &game){
@@ -6658,6 +6884,38 @@ libraryLoop:
       pumpGameScan();
       sel=visibleIndexForKey(selectedKey);
     }
+#ifndef __SWITCH2__
+    if(shortcutPending){
+      if(Game *game=findGameByKey(shortcutKey)){
+        shortcutPending=false;
+        selectGame(*game);
+        break;
+      }
+      if(!g_libraryScan){
+        // (a USB drive can take longer to mount than the scan waits)
+        if(usbSourceMissing(gamePaths)&&!SDL_TICKS_PASSED(SDL_GetTicks(),shortcutDeadline))
+          scanGames(shortcutScanOrder(gamePaths,shortcutKey));
+        else {
+          launcherLog("the shortcut's game is not in the library");
+          modalMessageStatic("Game not found",{"The shortcut's game is not in the current library.","",
+                                               "Reconnect its storage or update the game folders."});
+          break;
+        }
+      }
+      SDL_Event event;
+      while(!userExit&&pollUiEvent(event)){
+        pumpStick(event);
+        if(event.type==SDL_CONTROLLERBUTTONDOWN&&event.cbutton.button==BTN_CANCEL)
+          userExit=confirmBox(tr("Exit ARMSX2-nx?"),
+                              {tr("Active scans and network operations will be cancelled safely."),
+                               tr("Return to the HOME Menu?")});
+      }
+      if(userExit) break;
+      renderShortcutBootWait();
+      waitForNextFrame(true);
+      continue;
+    }
+#endif
     SDL_Event event; navRepeat();
     while(running&&pollUiEvent(event)){
       pumpStick(event);

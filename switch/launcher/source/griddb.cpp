@@ -310,16 +310,9 @@ int griddb_search_games(const std::string &key, const std::string &title,
   return results.empty() ? GRIDDB_NOT_FOUND : GRIDDB_OK;
 }
 
-static int fetch_artworks(const std::string &key, long gameId, const char *kind,
-                          const char *dimensions, std::vector<GridDbArtwork> &artworks,
-                          const std::atomic_bool *cancel) {
-  artworks.clear();
-  if (key.empty()) return GRIDDB_NO_KEY;
-  if (gameId <= 0) return GRIDDB_NOT_FOUND;
-  char endpoint[384];
-  snprintf(endpoint, sizeof(endpoint),
-           "https://www.steamgriddb.com/api/v2/%s/game/%ld?types=static&mimes=image/png,image/jpeg&nsfw=false&humor=false&order=score%s%s",
-           kind, gameId, *dimensions ? "&dimensions=" : "", dimensions);
+static int request_artworks(const std::string &key, const char *endpoint,
+                            std::vector<GridDbArtwork> &artworks,
+                            const std::atomic_bool *cancel) {
   std::string response;
   long code = 0;
   if (!http_get(endpoint, key, response, &code, cancel))
@@ -348,6 +341,19 @@ static int fetch_artworks(const std::string &key, long gameId, const char *kind,
     if (artworks.size() >= 100) break;
   }
   return artworks.empty() ? GRIDDB_NOT_FOUND : GRIDDB_OK;
+}
+
+static int fetch_artworks(const std::string &key, long gameId, const char *kind,
+                          const char *dimensions, std::vector<GridDbArtwork> &artworks,
+                          const std::atomic_bool *cancel) {
+  artworks.clear();
+  if (key.empty()) return GRIDDB_NO_KEY;
+  if (gameId <= 0) return GRIDDB_NOT_FOUND;
+  char endpoint[384];
+  snprintf(endpoint, sizeof(endpoint),
+           "https://www.steamgriddb.com/api/v2/%s/game/%ld?types=static&mimes=image/png,image/jpeg&nsfw=false&humor=false&order=score%s%s",
+           kind, gameId, *dimensions ? "&dimensions=" : "", dimensions);
+  return request_artworks(key, endpoint, artworks, cancel);
 }
 
 int griddb_fetch_artworks(const std::string &key, long gameId,
@@ -380,3 +386,28 @@ int griddb_fetch_background(const std::string &key, long gameId,
   if (result != GRIDDB_OK) return result;
   return griddb_download_image(artworks.front().url, outPath, cancel);
 }
+
+#ifndef __SWITCH2__
+int griddb_fetch_icons(const std::string &key, long gameId,
+                       const std::string &outDir, size_t maxCount,
+                       std::vector<std::string> &paths, const std::atomic_bool *cancel) {
+  paths.clear();
+  std::vector<GridDbArtwork> artworks, icons;
+  int result = fetch_artworks(key, gameId, "grids", "1024x1024,512x512", artworks, cancel);
+  if (result != GRIDDB_OK && result != GRIDDB_NOT_FOUND) return result;
+  // (the icons are PNG or ICO)
+  char endpoint[128];
+  snprintf(endpoint, sizeof(endpoint),
+           "https://www.steamgriddb.com/api/v2/icons/game/%ld?types=static&mimes=image/png", gameId);
+  request_artworks(key, endpoint, icons, cancel);
+  artworks.insert(artworks.end(), icons.begin(), icons.end());
+  for (const auto &artwork : artworks) {
+    if (paths.size() >= maxCount) break;
+    const std::string path = outDir + "/icon" + std::to_string(paths.size()) + ".png";
+    result = griddb_download_image(artwork.url, path, cancel);
+    if (result == GRIDDB_CANCELLED) return result;
+    if (result == GRIDDB_OK) paths.push_back(path);
+  }
+  return paths.empty() ? GRIDDB_NOT_FOUND : GRIDDB_OK;
+}
+#endif

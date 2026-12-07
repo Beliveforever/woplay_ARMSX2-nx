@@ -1,12 +1,14 @@
-// The HOME Menu forwarder: program (fwd/'s loader), control (NACP and icon) and meta NCAs written to the SD card's
-// content storage, and the config the loader reads, sdmc:/switch/armsx2-nx/forwarders/<title ID>.cfg (NRO path, then
-// argv). The Switch only: the Switch 2 (kaiHEN) has no ns, ncm or spl for it.
+// The HOME Menu forwarders, the launcher's and the games': program (fwd/'s loader), control (NACP and icon) and meta NCAs
+// written to the SD card's content storage, and the config the loader reads,
+// sdmc:/switch/armsx2-nx/forwarders/<title ID>.cfg (NRO path, then argv). The Switch only: the Switch 2 (kaiHEN) has no
+// ns, ncm or spl for it.
 #ifndef __SWITCH2__
 #include "forwarder.h"
 #include "forwarder_structs.h"
 
 #include <cstdio>
 #include <cstring>
+#include <cctype>
 #include <cerrno>
 #include <algorithm>
 #include <limits>
@@ -17,6 +19,9 @@
 #include <unistd.h>
 
 #include <switch.h>
+#include <SDL2/SDL.h>
+#include <SDL2/SDL_image.h>
+#include <turbojpeg.h>
 
 namespace {
 
@@ -647,7 +652,7 @@ void patch_nacp(NacpStruct &nacp, const std::string &name, const std::string &au
             std::strncpy(lang.author, author.c_str(), sizeof(lang.author) - 1);
         }
     }
-    // The bundled default.nacp (fwd/Makefile) holds the author and the version.
+    // The bundled default.nacp (fwd/Makefile) holds the launcher's author and the version.
     nacp.startup_user_account = 0x00;
     nacp.user_account_switch_lock = 0x00;
     nacp.add_on_content_registration_type = 0x01;
@@ -691,6 +696,34 @@ bool readFile(const std::string &path, std::vector<u8> &out)
         ok = false;
     if (!ok)
         out.clear();
+    return ok;
+}
+
+// The HOME Menu wants a 256x256 JPEG under 128 KiB.
+constexpr int kIconSize = 256;
+constexpr size_t kIconMaxBytes = 0x20000;
+
+bool makeIcon(const std::string &path, std::vector<u8> &out)
+{
+    SDL_Surface *image = IMG_Load(path.c_str());
+    if (!image)
+        return false;
+    SDL_Surface *rgb = SDL_CreateRGBSurfaceWithFormat(0, kIconSize, kIconSize, 24, SDL_PIXELFORMAT_RGB24);
+    bool ok = rgb && SDL_FillRect(rgb, nullptr, 0) == 0 && SDL_BlitScaled(image, nullptr, rgb, nullptr) == 0;
+    SDL_FreeSurface(image);
+
+    tjhandle encoder = ok ? tjInitCompress() : nullptr;
+    unsigned char *jpeg = nullptr;
+    unsigned long size = 0;
+    ok = encoder && tjCompress2(encoder, static_cast<const unsigned char *>(rgb->pixels), kIconSize, rgb->pitch,
+                                kIconSize, TJPF_RGB, &jpeg, &size, TJSAMP_420, 90, 0) == 0 &&
+         size > 0 && size < kIconMaxBytes;
+    if (ok)
+        out.assign(jpeg, jpeg + size);
+    tjFree(jpeg);
+    if (encoder)
+        tjDestroy(encoder);
+    SDL_FreeSurface(rgb);
     return ok;
 }
 
@@ -1097,9 +1130,10 @@ bool rollbackContentMeta(NcmStorageId storageId, const NcmContentMetaKey &key,
     return R_SUCCEEDED(rc);
 }
 
-Result install_forwarder(const std::string &nroPath, const std::string &name,
-                         const std::vector<u8> &nsoData, std::vector<u8> npdmData, NacpStruct nacp,
-                         const std::vector<u8> &iconJpeg, ForwarderStage &stage)
+// gameKey: empty for the launcher's own forwarder. author: empty for the NACP's.
+Result install_forwarder(const std::string &nroPath, const std::string &gameKey, const std::string &name,
+                         const std::string &author, const std::vector<u8> &nsoData, std::vector<u8> npdmData,
+                         NacpStruct nacp, const std::vector<u8> &iconJpeg, ForwarderStage &stage)
 {
     constexpr NcmStorageId storageId = NcmStorageId_SdCard;
     u8 headerKey[0x20];
@@ -1109,15 +1143,18 @@ Result install_forwarder(const std::string &nroPath, const std::string &name,
     // The loader opens the NRO on the SD card (sdmc:/ stripped) and passes the rest as argv.
     stage = ForwarderStage::Configuration;
     const bool quotePath = nroPath.find_first_of(" \t") != std::string::npos;
-    const std::string args = quotePath ? "\""+nroPath+"\"" : nroPath;
+    std::string args = quotePath ? "\""+nroPath+"\"" : nroPath;
+    if (!gameKey.empty())
+        args += " -g \""+gameKey+"\"";
     if (nroPath.rfind("sdmc:/", 0) != 0 || nroPath.size() >= FS_MAX_PATH ||
         nroPath.find_first_of("\"\r\n") != std::string::npos ||
         nroPath.size() + args.size() + 2 > 2046)
         return kForwarderIoError;
 
-    // Application ID 05 + a hash of this launcher's own name: 052f4a4397adc000.
+    // Application ID 05 + a hash of the launcher's own name (052f4a4397adc000) or of the game's key, so that creating a
+    // game's shortcut again updates it.
     u64 hashData[SHA256_HASH_SIZE / sizeof(u64)];
-    const std::string hashSource = "armsx2-nx-launcher";
+    const std::string hashSource = gameKey.empty() ? "armsx2-nx-launcher" : "armsx2-nx-forwarder:"+gameKey;
     sha256CalculateHash(hashData, hashSource.data(), hashSource.length());
     const u64 tid = 0x0500000000000000 | (hashData[0] & 0x00FFFFFFFFFFF000);
 
@@ -1138,7 +1175,7 @@ Result install_forwarder(const std::string &nroPath, const std::string &name,
         ncaEntries.emplace_back(create_program_nca(tid, headerKey, exefs));
     }
     {
-        patch_nacp(nacp, name, {}, tid);
+        patch_nacp(nacp, name, author, tid);
         FileEntries romfs;
         add_file_entry(romfs, "/control.nacp", &nacp, sizeof(nacp));
         add_file_entry(romfs, "/icon_AmericanEnglish.dat", iconJpeg.data(), iconJpeg.size());
@@ -1222,17 +1259,12 @@ const char *forwarderStageError(ForwarderStage stage)
     return "Shortcut installation failed";
 }
 
-} // namespace
-
-bool forwarder_create_launcher(const std::string &launcherNro,char *err,std::size_t errSize)
+bool createForwarder(const std::string &launcherNro, const std::string &gameKey, const std::string &name,
+                     const std::string &author, const std::vector<u8> &iconJpeg, char *err, std::size_t errSize)
 {
-    if (err && errSize) err[0] = '\0';
-
-    // (the icon: the launcher's own, a 256x256 JPEG staged by Makefile.switch)
-    std::vector<u8> nso, npdm, nacpRaw, iconJpeg;
+    std::vector<u8> nso, npdm, nacpRaw;
     if (!readFile("romfs:/fwd/hbl.nso", nso) || !readFile("romfs:/fwd/hbl.npdm", npdm) ||
-        !readFile("romfs:/fwd/default.nacp", nacpRaw) || nacpRaw.size() < sizeof(NacpStruct) ||
-        !readFile("romfs:/forwarder-icon.jpg", iconJpeg) || iconJpeg.size() >= 0x20000) {
+        !readFile("romfs:/fwd/default.nacp", nacpRaw) || nacpRaw.size() < sizeof(NacpStruct)) {
         if (err && errSize) snprintf(err, errSize, "Forwarder assets missing.");
         return false;
     }
@@ -1256,7 +1288,7 @@ bool forwarder_create_launcher(const std::string &launcherNro,char *err,std::siz
     }
     if (R_SUCCEEDED(rc)) {
         try {
-            rc = install_forwarder(launcherNro, "ARMSX2-nx", nso, npdm, nacp, iconJpeg, stage);
+            rc = install_forwarder(launcherNro, gameKey, name, author, nso, npdm, nacp, iconJpeg, stage);
         } catch (...) {
             rc = kForwarderIoError;
         }
@@ -1277,5 +1309,42 @@ bool forwarder_create_launcher(const std::string &launcherNro,char *err,std::siz
         return false;
     }
     return true;
+}
+
+} // namespace
+
+bool forwarder_create_launcher(const std::string &launcherNro,char *err,std::size_t errSize)
+{
+    if (err && errSize) err[0] = '\0';
+
+    // (the launcher's own icon, a 256x256 JPEG staged by Makefile.switch)
+    std::vector<u8> iconJpeg;
+    if (!readFile("romfs:/forwarder-icon.jpg", iconJpeg) || iconJpeg.size() >= kIconMaxBytes) {
+        if (err && errSize) snprintf(err, errSize, "Forwarder assets missing.");
+        return false;
+    }
+    return createForwarder(launcherNro, {}, "ARMSX2-nx", {}, iconJpeg, err, errSize);
+}
+
+bool forwarder_create_game(const std::string &launcherNro,const std::string &gameKey,const std::string &name,
+                           const std::string &author,const std::string &iconPath,char *err,std::size_t errSize)
+{
+    if (err && errSize) err[0] = '\0';
+
+    // (the key goes into the loader's argv)
+    const bool validKey = !gameKey.empty() && gameKey.size() <= 255 &&
+        std::all_of(gameKey.begin(), gameKey.end(), [](unsigned char c) {
+            return std::isalnum(c) || c == '-' || c == '_';
+        });
+    if (!validKey) {
+        if (err && errSize) snprintf(err, errSize, "The game key is not safe for a shortcut.");
+        return false;
+    }
+    std::vector<u8> iconJpeg;
+    if (!makeIcon(iconPath, iconJpeg)) {
+        if (err && errSize) snprintf(err, errSize, "Failed to convert the icon.");
+        return false;
+    }
+    return createForwarder(launcherNro, gameKey, name, author, iconJpeg, err, errSize);
 }
 #endif
