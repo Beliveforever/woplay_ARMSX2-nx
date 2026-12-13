@@ -34,6 +34,11 @@ std::vector<Volume> GetVolumes()
 	return {};
 }
 
+std::string LocatePath(const std::string& path)
+{
+	return path;
+}
+
 bool ConsumeChange()
 {
 	return false;
@@ -49,6 +54,7 @@ bool ConsumeChange()
 #include <atomic>
 #include <cstdio>
 #include <mutex>
+#include <sys/stat.h>
 #include <utility>
 
 namespace HorizonUsbStorage
@@ -152,6 +158,41 @@ std::vector<Volume> GetVolumes()
 {
 	const std::lock_guard lock(s_volumes_mutex);
 	return s_volumes;
+}
+
+std::string LocatePath(const std::string& path)
+{
+	const auto is_file = [](const std::string& candidate) {
+		struct stat info = {};
+		return stat(candidate.c_str(), &info) == 0 && S_ISREG(info.st_mode);
+	};
+	const size_t colon = path.find(':');
+	if (colon == std::string::npos)
+		return path;
+	const size_t relative = path.find_first_not_of('/', colon + 1);
+	if (relative == std::string::npos)
+		return path;
+
+	for (int attempt = 0; attempt < 100; attempt++)
+	{
+		if (is_file(path))
+			return path;
+		std::string found;
+		int matches = 0;
+		for (const Volume& volume : GetVolumes())
+		{
+			std::string candidate = volume.root + path.substr(relative);
+			if (is_file(candidate))
+			{
+				found = std::move(candidate);
+				matches++;
+			}
+		}
+		if (matches == 1)
+			return found;
+		svcSleepThread(100'000'000ULL);
+	}
+	return path;
 }
 
 bool ConsumeChange()

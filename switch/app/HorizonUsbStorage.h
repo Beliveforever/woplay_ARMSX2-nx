@@ -23,6 +23,10 @@ bool IsAvailable();
 const std::string& GetError();
 std::vector<Volume> GetVolumes();
 
+// A file on a USB drive (umsN:/...) where it is now, waiting up to 10 s for the drives to mount: drives are numbered as
+// they mount, so the one that has it can come up under another number. The path itself when no single drive has it.
+std::string LocatePath(const std::string& path);
+
 // Returns true once per attach/removal event.
 bool ConsumeChange();
 } // namespace HorizonUsbStorage

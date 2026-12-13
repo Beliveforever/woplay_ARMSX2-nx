@@ -29,6 +29,7 @@
 #ifdef YADOKARI_USB_STORAGE
 #include "HorizonUsbStorage.h"
 #endif
+#include "SwitchStorage.h"
 
 #include <algorithm>
 #include <array>
@@ -100,6 +101,8 @@ namespace
 	constexpr const char* LOGS_DIR = "sdmc:/switch/armsx2-nx/logs";
 	constexpr const char* SETTINGS_PATH = "sdmc:/switch/armsx2-nx/inis/PCSX2.ini";
 	constexpr const char* LAUNCH_HANDOFF_PATH = "sdmc:/switch/armsx2-nx/launch.ini";
+	// The launcher's own settings, with its SMB shares.
+	constexpr const char* LAUNCHER_SETTINGS_PATH = "sdmc:/switch/armsx2-nx/launcher.ini";
 	// Why the game did not start, for the launcher to show (this core has no game list or landing page of its own).
 	constexpr const char* LAUNCH_ERROR_PATH = "sdmc:/switch/armsx2-nx/launch_error.txt";
 	constexpr u64 IDLE_POLL_NS = 8'000'000ULL;
@@ -296,6 +299,28 @@ namespace
 		}
 		FileSystem::DeleteFilePath(LAUNCH_HANDOFF_PATH);
 		INFO_LOG("Launcher handoff: game '{}', return to '{}'", s_launch_image, s_return_nro);
+	}
+
+	// A game on one of the launcher's SMB shares (armsmb_<id>:/, see switch/storage/SwitchStorage.cpp): the share is
+	// connected with the launcher's settings for it. False, with the reason, when it cannot be.
+	bool MountLaunchShare(std::string* error)
+	{
+		if (!s_launch_image.starts_with("armsmb_"))
+			return true;
+		for (const SwitchStorage::SmbShare& share : SwitchStorage::LoadSmbShares(LAUNCHER_SETTINGS_PATH))
+		{
+			const std::string root = SwitchStorage::SmbRootPath(share.id);
+			if (root.empty() || !s_launch_image.starts_with(root))
+				continue;
+			if (!Horizon::EnsureNetworkInitialized())
+			{
+				*error = "The network is not available.";
+				return false;
+			}
+			return SwitchStorage::MountSmb(share, error);
+		}
+		*error = "The share is no longer in the launcher's settings.";
+		return false;
 	}
 
 	// Chainloads the launcher when this program ends (the homebrew loader runs it next in this process).
@@ -832,16 +857,16 @@ int main(int argc, char* argv[])
 	if (HorizonUsbStorage::Initialize())
 	{
 		if (s_launch_image.starts_with("ums"))
-		{
-			for (int attempt = 0; attempt < 100 && !FileSystem::FileExists(s_launch_image.c_str()); attempt++)
-				svcSleepThread(100'000'000ULL);
-		}
+			s_launch_image = HorizonUsbStorage::LocatePath(s_launch_image);
 		LogUsbVolumes();
 		HorizonUsbStorage::ConsumeChange();
 	}
 	else
 		WARNING_LOG("{}", HorizonUsbStorage::GetError());
 #endif
+	// (or on an SMB share, connected before the boot as well)
+	std::string share_error;
+	const bool share_mounted = MountLaunchShare(&share_error);
 
 	AppletHookCookie applet_hook{};
 	appletHook(&applet_hook, AppletHookCallback, nullptr);
@@ -852,6 +877,8 @@ int main(int argc, char* argv[])
 		ERROR_LOG("No launcher handoff: ARMSX2-nx's games are started from its launcher");
 		HorizonHost::RequestExit();
 	}
+	else if (!share_mounted)
+		ReportLaunchError(fmt::format("The game's SMB share could not be connected:\n{}", share_error));
 	else
 	{
 		HorizonException::Breadcrumb("booting the launcher's game");
@@ -887,6 +914,8 @@ int main(int argc, char* argv[])
 	Horizon::ExitTrace("MTGS closed");
 	VMManager::Internal::CPUThreadShutdown();
 	Horizon::ExitTrace("CPUThreadShutdown done (SysMemory released, JIT freed)");
+	// (the game's SMB share, before the network goes)
+	SwitchStorage::Shutdown();
 	Horizon::AuditHeapToExitTrace("after shutdown");
 	HorizonThreadWrap::AuditUnjoinedThreads("after shutdown");
 
