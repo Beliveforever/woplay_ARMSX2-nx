@@ -40,6 +40,7 @@
 #include "retroachievements.h"
 #include "launcher_update.h"
 #include "localization.h"
+#include "SwitchStorage.h"
 
 #ifdef __SWITCH2__
 #include "nx2_platform.h"
@@ -516,7 +517,7 @@ static bool populateMissingSettings() {
 // Settings an older launcher showed that no screen has any more, out of launcher.ini and PCSX2.ini both: the cores go
 // back to their own defaults instead of keeping a value nobody can change.
 static bool dropRetiredSettings() {
-  static const char *const launcherPrefixes[]={"Achievements/","Artwork/","Browser/","Library/","Wrapper/"};
+  static const char *const launcherPrefixes[]={"Achievements/","Artwork/","Browser/","Library/","Storage/","Wrapper/"};
   std::vector<std::string> retired;
   for(const auto &entry:g_global.kv){
     if(std::any_of(std::begin(launcherPrefixes),std::end(launcherPrefixes),
@@ -2147,6 +2148,49 @@ static void saveFavoriteFolders(const std::vector<std::string> &input) {
   storeSave(g_global,LAUNCHER_INI);
 }
 
+// The SMB network shares, Storage/Smb* in launcher.ini: the cores read them there to connect their game's share
+// (SwitchStorage::LoadSmbShares).
+static std::vector<SwitchStorage::SmbShare> loadSmbSharesFromStore() {
+  std::vector<SwitchStorage::SmbShare> shares;
+  std::unordered_set<std::string> ids;
+  int count=std::max(0,std::min(8,atoi(storeGet(g_global,"Storage/SmbCount","0"))));
+  for(int i=0;i<count;i++){
+    std::string prefix="Storage/Smb"+std::to_string(i);
+    SwitchStorage::SmbShare share;
+    share.id=storeGet(g_global,(prefix+"Id").c_str(),"");
+    share.name=storeGet(g_global,(prefix+"Name").c_str(),"");
+    share.server=storeGet(g_global,(prefix+"Server").c_str(),"");
+    share.share=storeGet(g_global,(prefix+"Share").c_str(),"");
+    share.path=storeGet(g_global,(prefix+"Path").c_str(),"");
+    share.user=storeGet(g_global,(prefix+"User").c_str(),"");
+    share.password=storeGet(g_global,(prefix+"Password").c_str(),"");
+    share.domain=storeGet(g_global,(prefix+"Domain").c_str(),"");
+    const char *automatic=storeGet(g_global,(prefix+"AutoMount").c_str(),"true");
+    share.autoMount=!strcmp(automatic,"true")||!strcmp(automatic,"1");
+    if(!SwitchStorage::SmbRootPath(share.id).empty()&&!share.server.empty()&&!share.share.empty()&&ids.insert(share.id).second)
+      shares.push_back(std::move(share));
+  }
+  return shares;
+}
+
+static void saveSmbShares(const std::vector<SwitchStorage::SmbShare> &shares) {
+  storeRemovePrefix(g_global,"Storage/Smb");
+  storeSet(g_global,"Storage/SmbCount",std::to_string(shares.size()).c_str());
+  for(size_t i=0;i<shares.size();i++){
+    const auto &share=shares[i]; std::string prefix="Storage/Smb"+std::to_string(i);
+    storeSet(g_global,(prefix+"Id").c_str(),share.id.c_str());
+    storeSet(g_global,(prefix+"Name").c_str(),share.name.c_str());
+    storeSet(g_global,(prefix+"Server").c_str(),share.server.c_str());
+    storeSet(g_global,(prefix+"Share").c_str(),share.share.c_str());
+    storeSet(g_global,(prefix+"Path").c_str(),share.path.c_str());
+    storeSet(g_global,(prefix+"User").c_str(),share.user.c_str());
+    storeSet(g_global,(prefix+"Password").c_str(),share.password.c_str());
+    storeSet(g_global,(prefix+"Domain").c_str(),share.domain.c_str());
+    storeSet(g_global,(prefix+"AutoMount").c_str(),share.autoMount?"true":"false");
+  }
+  storeSave(g_global,LAUNCHER_INI);
+}
+
 // Wakes the UI loop, which waits for events, from a worker thread.
 static void wakeUi(int code) {
   SDL_Event wake{};
@@ -2256,6 +2300,70 @@ static bool gameFileExists(const char *dir, const Game &game, const char *extens
 static void stopGameScan();
 static void pumpGameScan();
 static bool pathAtOrBelow(const std::string &path,const std::string &root);
+
+// The shares that connect at startup (or the one a HOME Menu shortcut's game is on), one after another on a thread of
+// their own. A library scan waits for those its folders are on (scanGames).
+struct SmbAutoMountState {
+  std::atomic_bool cancel{false};
+  std::atomic_bool complete{false};
+  std::vector<std::string> ids;
+  std::mutex mutex;
+  std::vector<std::string> mountedRoots;
+};
+static std::shared_ptr<SmbAutoMountState> g_smbAutoMount;
+static std::thread g_smbAutoMountThread;
+// The connections the last library scan waited for: shares another one connects get their folders scanned again.
+static std::weak_ptr<SmbAutoMountState> g_scannedAutoMount;
+
+static void stopAutoMountShares() {
+  if(g_smbAutoMount) g_smbAutoMount->cancel.store(true,std::memory_order_release);
+  if(g_smbAutoMountThread.joinable()) g_smbAutoMountThread.join();
+  g_smbAutoMount.reset();
+}
+
+static void startAutoMountShares(const std::string &requiredPath={}) {
+  stopAutoMountShares();
+  std::vector<SwitchStorage::SmbShare> shares;
+  for(const auto &share:loadSmbSharesFromStore())
+    if(share.autoMount||(!requiredPath.empty()&&pathAtOrBelow(requiredPath,SwitchStorage::SmbRootPath(share.id))))
+      shares.push_back(share);
+  if(shares.empty()) return;
+  auto state=std::make_shared<SmbAutoMountState>();
+  for(const auto &share:shares) state->ids.push_back(share.id);
+  g_smbAutoMount=state;
+  g_smbAutoMountThread=std::thread([state,shares=std::move(shares)]{
+    for(const auto &share:shares){
+      if(state->cancel.load(std::memory_order_acquire)) break;
+      std::string error;
+      if(SwitchStorage::MountSmb(share,&error,&state->cancel)){
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->mountedRoots.push_back(SwitchStorage::SmbRootPath(share.id));
+      }
+      wakeUi(0x534d424d); // SMBM
+    }
+    state->complete.store(true,std::memory_order_release);
+    wakeUi(0x534d424d);
+  });
+}
+
+// The roots of the shares connected since the last call.
+static std::vector<std::string> pumpAutoMountShares() {
+  auto state=g_smbAutoMount;
+  if(!state) return {};
+  std::vector<std::string> roots;
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    roots.swap(state->mountedRoots);
+  }
+  if(state->complete.load(std::memory_order_acquire)){
+    if(g_smbAutoMountThread.joinable()) g_smbAutoMountThread.join();
+    g_smbAutoMount.reset();
+  }
+  return roots;
+}
+
+// Wakes the library when a share drops or connects again (SwitchStorage's keeper thread).
+static void storageStatusWake(void *) { wakeUi(0x534d4253); } // SMBS
 
 static void fingerprintMix(uint64_t &first,uint64_t &second,const void *data,size_t size)
 {
@@ -2396,6 +2504,8 @@ static void stopGameScan()
 
 static std::string storageIdForSource(const std::string &source)
 {
+  for(const auto &share:loadSmbSharesFromStore())
+    if(pathAtOrBelow(source,SwitchStorage::SmbRootPath(share.id))) return "smb:"+share.id;
   return pathIdentity(source).rfind("sdmc:",0)==0?"sdmc":"path:"+pathIdentity(source);
 }
 
@@ -2420,12 +2530,26 @@ static void scanGames(const std::vector<std::string> &sourcePaths)
   auto state=std::make_shared<LibraryScanState>();
   g_libraryScan=state;
   const int firstPage=std::max(1,g_gridColumns*g_gridRows);
+  auto autoMount=g_smbAutoMount;
+  g_scannedAutoMount=autoMount;
   g_libraryScanThread=std::thread([state,sources=std::move(sources),
-                                   identityCache=std::move(identityCache),firstPage]{
+                                   identityCache=std::move(identityCache),firstPage,autoMount]{
+    // A folder on a share still connecting at startup comes last, once the share is connected or could not be.
+    const auto connecting=[&](const std::string &storageId){
+      if(!autoMount||storageId.rfind("smb:",0)!=0) return false;
+      const std::string id=storageId.substr(4);
+      return !autoMount->complete.load(std::memory_order_acquire)&&
+             std::find(autoMount->ids.begin(),autoMount->ids.end(),id)!=autoMount->ids.end()&&
+             !SwitchStorage::IsSmbMounted(id);
+    };
+    std::vector<std::pair<std::string,std::string>> ordered,waiting;
+    for(const auto &source:sources) (connecting(source.second)?waiting:ordered).push_back(source);
+    ordered.insert(ordered.end(),waiting.begin(),waiting.end());
     std::unordered_set<std::string> seenPaths;
     size_t queued=0;
-    for(const auto &[source,storageId]:sources){
+    for(const auto &[source,storageId]:ordered){
       if(state->cancel.load(std::memory_order_acquire)) break;
+      while(connecting(storageId)&&!state->cancel.load(std::memory_order_acquire)) svcSleepThread(100'000'000ULL);
 #ifndef __SWITCH2__
       // A USB drive mounts in the background after the launcher starts: its folders get a few seconds to appear.
       if(source.rfind("ums",0)==0){
@@ -2961,6 +3085,18 @@ static void replaceSavedPathPrefix(const std::string &oldPath,const std::string 
   g_rescanAfterSettings=true;
 }
 
+// A removed SMB share's game folders and pinned folders go with it.
+static void removeSavedPathsBelow(const std::string &root) {
+  auto sources=loadGameSources();
+  sources.erase(std::remove_if(sources.begin(),sources.end(),[&](const std::string &path){ return pathAtOrBelow(path,root); }),sources.end());
+  saveGameSources(sources);
+  auto favorites=loadFavoriteFolders();
+  favorites.erase(std::remove_if(favorites.begin(),favorites.end(),[&](const std::string &path){ return pathAtOrBelow(path,root); }),favorites.end());
+  saveFavoriteFolders(favorites);
+  if(!g_fileClipboard.path.empty()&&pathAtOrBelow(g_fileClipboard.path,root)) g_fileClipboard={};
+  g_rescanAfterSettings=true;
+}
+
 static bool validEntryName(const std::string &name) {
   if(name.empty()||name=="."||name==".."||name.size()>255) return false;
   for(unsigned char c:name) if(c<' '||c=='/'||c=='\\'||c==':') return false;
@@ -3218,8 +3354,282 @@ static void runBusyTask(const std::string &title,const std::string &detail,
   setLauncherCpuBoost(false);
 }
 
+static bool mountSmbInteractive(const SwitchStorage::SmbShare &share) {
+  std::atomic_bool cancel{false};
+  bool mounted=false;
+  std::string error;
+  runBusyTask("Connecting SMB share",share.name.empty()?share.share:share.name,
+              [&]{ mounted=SwitchStorage::MountSmb(share,&error,&cancel); },&cancel);
+  if(!mounted&&!cancel.load(std::memory_order_acquire))
+    modalMessage(uiText("SMB connection failed").c_str(),{share.name,error});
+  if(mounted) g_rescanAfterSettings=true;
+  return mounted;
+}
+
+static void drawSwitch(int rightX,int centerY,int height,bool on,bool enabled);
+
+static bool editSmbShare(SwitchStorage::SmbShare &share,bool creating) {
+  SwitchStorage::SmbShare edited=share;
+  constexpr int fieldCount=7,saveRow=7,totalRows=8;
+  int sel=0;
+  bool done=false,saved=false;
+  beginScreenFx();
+
+  auto cleanServer=[&](){
+    edited.server=trim(edited.server);
+    if(edited.server.rfind("smb://",0)==0) edited.server.erase(0,6);
+    while(!edited.server.empty()&&edited.server.back()=='/') edited.server.pop_back();
+  };
+  auto cleanShare=[&](){
+    std::string combined=trim(edited.share);
+    if(!edited.path.empty()) combined+="/"+edited.path;
+    std::replace(combined.begin(),combined.end(),'\\','/');
+    while(!combined.empty()&&combined.front()=='/') combined.erase(combined.begin());
+    while(!combined.empty()&&combined.back()=='/') combined.pop_back();
+    std::string normalized; bool slash=false;
+    for(char value:combined){
+      if(value=='/'){ if(slash) continue; slash=true; }
+      else slash=false;
+      normalized+=value;
+    }
+    size_t separator=normalized.find('/');
+    edited.share=trim(normalized.substr(0,separator));
+    edited.path=separator==std::string::npos?std::string{}:trim(normalized.substr(separator+1));
+  };
+  auto sharedFolder=[&](){ return edited.path.empty()?edited.share:edited.share+"/"+edited.path; };
+  auto validate=[&](){
+    edited.name=trim(edited.name); cleanServer(); cleanShare();
+    if(edited.name.empty()){ modalMessageStatic("Display name required",{"Enter a name used to identify this share in ARMSX2-nx."}); return false; }
+    if(edited.server.empty()||edited.server.find('/')!=std::string::npos||edited.server.find('\\')!=std::string::npos){
+      modalMessageStatic("Invalid SMB server",{"Enter only a host name or IP address.","Example: 192.168.1.20"}); return false;
+    }
+    bool invalidPath=edited.share.empty()||edited.share.find(':')!=std::string::npos;
+    size_t start=0;
+    while(!invalidPath&&start<=edited.path.size()){
+      size_t slash=edited.path.find('/',start);
+      std::string component=trim(edited.path.substr(start,slash==std::string::npos?std::string::npos:slash-start));
+      if((component.empty()&&!edited.path.empty())||component=="."||component==".."||component.find(':')!=std::string::npos) invalidPath=true;
+      if(slash==std::string::npos) break;
+      start=slash+1;
+    }
+    if(invalidPath){
+      modalMessageStatic("Invalid SMB share",{"Enter a share name, optionally followed by folders.","Do not include a drive letter or smb:// prefix."}); return false;
+    }
+    return true;
+  };
+  auto editField=[&](int index){
+    char value[256]; bool accepted=false;
+    if(index==0) accepted=promptTextMode("SMB display name",edited.name.c_str(),value,sizeof(value),false,false,
+      "Friendly name shown in the ARMSX2-nx file browser.","Example: Living room NAS");
+    else if(index==1) accepted=promptTextMode("Server or IP address",edited.server.c_str(),value,sizeof(value),false,false,
+      "Enter the network host only. Do not include smb:// or a folder.","Example: 192.168.1.20 or NAS.local");
+    else if(index==2){ std::string folder=sharedFolder(); accepted=promptTextMode("Shared folder",folder.c_str(),value,sizeof(value),false,false,
+      "Enter the share and an optional folder path inside it.","Nested folders are supported."); }
+    else if(index==3) accepted=promptTextMode("Username",edited.user.c_str(),value,sizeof(value),false,true,
+      "Account used by the SMB server. Leave blank for guest access.","Leave blank for guest");
+    else if(index==4) accepted=promptTextMode("Password",edited.password.c_str(),value,sizeof(value),true,true,
+      "Password for the SMB account. It is stored in launcher.ini.","Leave blank when no password is required");
+    else if(index==5) accepted=promptTextMode("Workgroup",edited.domain.c_str(),value,sizeof(value),false,true,
+      "Usually optional on a home network.","Example: WORKGROUP, or leave blank");
+    if(!accepted) return;
+    if(index==0) edited.name=value;
+    else if(index==1){ edited.server=value; cleanServer(); }
+    else if(index==2){ edited.share=value; edited.path.clear(); cleanShare(); }
+    else if(index==3) edited.user=value;
+    else if(index==4) edited.password=value;
+    else if(index==5) edited.domain=value;
+    beginScreenFx();
+  };
+  auto activate=[&](){
+    if(sel<6) editField(sel);
+    else if(sel==6) edited.autoMount=!edited.autoMount;
+    else if(validate()){
+      if(creating){
+        std::unordered_set<std::string> ids;
+        for(const auto &existing:loadSmbSharesFromStore()) ids.insert(existing.id);
+        uint64_t seed=armGetSystemTick();
+        do { char id[17]; snprintf(id,sizeof(id),"%08llx",(unsigned long long)(seed&0xffffffffULL)); edited.id=id; seed=seed*6364136223846793005ULL+1; } while(ids.count(edited.id));
+      }
+      share=std::move(edited); saved=true; done=true;
+    }
+  };
+
+  while(!done){
+    if(!beginUiFrame()) break;
+    SDL_Event event; navRepeat();
+    while(pollUiEvent(event)){
+      pumpStick(event);
+      int tx=0,ty=0; TouchKind touch=touchFeed(event,&tx,&ty);
+      int rowHeight=54,y0=topBarH()+26;
+      int margin=56,helpWidth=420,gap=28;
+      int formWidth=SW-margin*2-helpWidth-gap;
+      if(touch==TOUCH_TAP){
+        if(ty>=SH-42){ done=true; continue; }
+        for(int index=0;index<fieldCount;index++) if(tx>=margin&&tx<margin+formWidth&&ty>=y0+index*rowHeight&&ty<y0+(index+1)*rowHeight){ sel=index; activate(); break; }
+        int buttonY=y0+fieldCount*rowHeight+10;
+        if(tx>=margin&&tx<margin+formWidth&&ty>=buttonY&&ty<buttonY+rowHeight){ sel=saveRow; activate(); }
+        continue;
+      }
+      if(event.type!=SDL_CONTROLLERBUTTONDOWN) continue;
+      if(event.cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_UP) sel=(sel+totalRows-1)%totalRows;
+      else if(event.cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_DOWN) sel=(sel+1)%totalRows;
+      else if((event.cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_LEFT||event.cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_RIGHT)&&sel==6) edited.autoMount=!edited.autoMount;
+      else if(event.cbutton.button==BTN_CONFIRM) activate();
+      else if(event.cbutton.button==BTN_CANCEL) done=true;
+    }
+
+    clearUiBackground();
+    drawHeader(creating?"Add SMB network share":"Edit SMB network share",edited.name.empty()?nullptr:edited.name.c_str());
+    int rowHeight=54,y0=topBarH()+26;
+    int margin=56,helpWidth=420,gap=28;
+    int formWidth=SW-margin*2-helpWidth-gap,helpX=margin+formWidth+gap;
+    int panelHeight=fieldCount*rowHeight+rowHeight+30;
+    glassPanel(margin,y0-10,formWidth,panelHeight);
+    glassPanel(helpX,y0-10,helpWidth,panelHeight);
+    const char *labels[fieldCount]={"Display name","Server / IP address","Shared folder","Username","Password","Workgroup","Connect at startup"};
+    std::string password=edited.password.empty()?"Not set":std::string(std::min<size_t>(16,edited.password.size()),'*');
+    const std::string values[fieldCount]={
+      edited.name.empty()?"Not set":edited.name,
+      edited.server.empty()?"Not set":edited.server,
+      edited.share.empty()?"Not set":sharedFolder(),
+      edited.user.empty()?"Guest":edited.user,
+      password,
+      edited.domain.empty()?"Optional":edited.domain,
+      ""
+    };
+    for(int index=0;index<fieldCount;index++){
+      int y=y0+index*rowHeight; bool current=sel==index;
+      if(current) drawRowHighlight(margin+8,y,formWidth-16,rowHeight-2);
+      drawText(g_font_sm,margin+30,y+(rowHeight-fontHeight(g_font_sm))/2,labels[index],current?COL_VAL:COL_DIM);
+      if(index==fieldCount-1)
+        drawSwitch(margin+formWidth-24,y+rowHeight/2,22,edited.autoMount,true);
+      else
+        drawScrollTextR(g_font,margin+formWidth-24,y+(rowHeight-fontHeight(g_font))/2,formWidth/2-30,values[index].c_str(),current?COL_VAL:COL_TXT);
+    }
+    int buttonY=y0+fieldCount*rowHeight+10; bool buttonSelected=sel==saveRow;
+    drawButtonPanel(margin+14,buttonY,formWidth-28,rowHeight-4,buttonSelected);
+    drawTextC(g_font,margin+formWidth/2,buttonY+(rowHeight-fontHeight(g_font))/2-2,
+              creating?"Connect and save":"Save changes",buttonSelected?COL_VAL:COL_HI);
+
+    static const char *helpTitle[totalRows]={"Display name","Server / IP address","Shared folder","Username","Password","Workgroup","Connect at startup","Save share"};
+    static const char *helpLine1[totalRows]={
+      "A friendly name shown only in ARMSX2-nx.","The host name or IP of your SMB server.","The share name and optional folder path.","Leave blank when the share allows guests.",
+      "The password for the selected account.","Usually optional on home networks.","Reconnect this share when the launcher opens.","Validate the fields and connect to the share."
+    };
+    static const char *helpLine2[totalRows]={
+      "Example: Living room NAS","Example: 192.168.1.20 or NAS.local","Nested folders are supported.","Use the account configured on your NAS or PC.",
+      "The value is masked on this screen.","Example: WORKGROUP","Turn this off for manually connected shares.","Connection errors will be shown after saving."
+    };
+    drawText(g_font_big,helpX+28,y0+22,helpTitle[sel],COL_HI);
+    int helpLineHeight=fontHeight(g_font_sm)+4;
+    drawWrapped(g_font_sm,helpX+28,y0+92,helpWidth-56,helpLineHeight,2,helpLine1[sel],COL_TXT);
+    drawWrapped(g_font_sm,helpX+28,y0+156,helpWidth-56,helpLineHeight,2,helpLine2[sel],COL_DIM);
+    std::string address="smb://"+(edited.server.empty()?std::string("server"):edited.server)+"/"+(edited.share.empty()?std::string("share"):sharedFolder());
+    drawText(g_font_sm,helpX+28,y0+210,"Connection preview",COL_DIM);
+    drawScrollTextL(g_font,helpX+28,y0+244,helpWidth-56,address.c_str(),COL_VAL);
+    // A means something different on a text field, on the auto-connect toggle
+    // and on the save button, and Left / Right only moves the toggle.
+    const bool onToggle=sel==fieldCount-1;
+    FootItem footer[3];int hintCount=0;
+    footer[hintCount++]={"A",sel==saveRow?(creating?"Connect and save":"Save changes"):
+                             (onToggle?"Toggle":"Edit")};
+    if(onToggle) footer[hintCount++]={"Left / Right","Change"};
+    footer[hintCount++]={"B","Cancel"};
+    drawFooterHints(footer,hintCount,SH-26);
+    drawFadeIn(); SDL_RenderPresent(g_ren); waitForNextFrame();
+  }
+  return saved;
+}
+
+static void networkSharesScreen() {
+  // (an automatic connection must not race the edits to the same share)
+  stopAutoMountShares();
+  struct RestartAutoMount { ~RestartAutoMount(){ startAutoMountShares(); } } restartAutoMount;
+  int sel=0,top=0;
+  for(;;){
+    auto shares=loadSmbSharesFromStore(); int n=1+(int)shares.size();
+    const int listY=settingsListY(),rowHeight=60;
+    int vis=std::max(1,(SH-listY-settingsFooterReserve())/rowHeight);
+    sel=std::max(0,std::min(sel,n-1)); if(sel<top)top=sel; if(sel>=top+vis)top=sel-vis+1;
+    bool rebuild=false;
+    while(!rebuild){
+      if(!beginUiFrame()) return;
+      const auto drawPage = [&] {
+        clearUiBackground();
+        std::string summary=std::to_string(shares.size())+(shares.size()==1?" saved share":" saved shares");
+        drawLocalizedHeader("SMB network shares",summary.c_str());
+        glassPanel(44,listY-8,SW-88,std::max(1,std::min(vis,n-top))*rowHeight+16);
+        for(int row=0;row<vis&&top+row<n;row++){
+          int index=top+row,y=listY+row*rowHeight; bool current=index==sel;
+          if(current) drawRowHighlight(56,y+2,SW-112,rowHeight-4);
+          if(index==0) drawText(g_font,82,y+(rowHeight-fontHeight(g_font))/2,"[ Add SMB share ]",current?COL_VAL:COL_HI);
+          else { const auto &share=shares[index-1]; bool mounted=SwitchStorage::IsSmbMounted(share.id);
+            drawText(g_font,82,y+4,fittedText(g_font,share.name,SW/2).c_str(),current?COL_VAL:COL_TXT);
+            std::string status=mounted?"Connected":(share.autoMount?"Disconnected - auto":"Disconnected");
+            drawTextR(g_font_sm,SW-82,y+8,status.c_str(),mounted?(SDL_Color){120,220,120,255}:COL_DIM);
+            std::string address="smb://"+share.server+"/"+share.share+(share.path.empty()?std::string{}:"/"+share.path);
+            drawText(g_font_sm,82,y+34,ellipsizedText(g_font_sm,address,SW-340).c_str(),COL_DIM); }
+        }
+        drawSettingsFooter("A  Select       B  Back");
+      };
+      SDL_Event event; navRepeat();
+      while(pollUiEvent(event)){
+        pumpStick(event); int tx=0,ty=0; TouchKind touch=touchFeed(event,&tx,&ty);
+        if(touchScrollList(touch,sel,top,n,vis)) continue;
+        if(touch==TOUCH_TAP){
+          if(ty<topBarH()||ty>=SH-40) return;
+          for(int row=0;row<vis&&top+row<n;row++){ int y=listY+row*rowHeight; if(ty>=y&&ty<y+rowHeight-4){ sel=top+row; SDL_Event press{}; press.type=SDL_CONTROLLERBUTTONDOWN; press.cbutton.button=BTN_CONFIRM; SDL_PushEvent(&press); break; } }
+          continue;
+        }
+        if(event.type!=SDL_CONTROLLERBUTTONDOWN) continue;
+        if(event.cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_UP) sel=(sel+n-1)%n;
+        else if(event.cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_DOWN) sel=(sel+1)%n;
+        else if(event.cbutton.button==BTN_CANCEL) return;
+        else if(event.cbutton.button==BTN_CONFIRM){
+          if(sel==0){
+            if(shares.size()>=8){ toastStatic("Maximum of 8 SMB shares"); continue; }
+            SwitchStorage::SmbShare share;
+            if(editSmbShare(share,true)){
+              shares.push_back(share); saveSmbShares(shares);
+              mountSmbInteractive(share);
+              sel=(int)shares.size(); rebuild=true;
+            }
+          } else {
+            auto &share=shares[sel-1]; bool mounted=SwitchStorage::IsSmbMounted(share.id);
+            const char *actions[]={mounted?"Disconnect":"Connect","Edit","Toggle connect at startup","Remove"};
+            int action=dropdown({{56,listY+(sel-top)*rowHeight,SW-112,rowHeight},drawPage},actions,4,-1,true);
+            if(action==0){
+              if(mounted) SwitchStorage::UnmountSmb(share.id);
+              else mountSmbInteractive(share);
+              rebuild=true;
+            } else if(action==1){
+              SwitchStorage::SmbShare edited=share;
+              if(editSmbShare(edited,false)){
+                bool reconnect=mounted||edited.autoMount;
+                SwitchStorage::UnmountSmb(share.id); share=std::move(edited); saveSmbShares(shares);
+                if(reconnect) mountSmbInteractive(share);
+                rebuild=true;
+              }
+            } else if(action==2){ share.autoMount=!share.autoMount; saveSmbShares(shares); rebuild=true; }
+            else if(action==3&&confirmBox(uiText("Remove SMB share?").c_str(),{share.name,"",uiText("Saved folders on this share will also be removed.")})){
+              std::string root=SwitchStorage::SmbRootPath(share.id); SwitchStorage::UnmountSmb(share.id);
+              shares.erase(shares.begin()+sel-1); saveSmbShares(shares); removeSavedPathsBelow(root);
+              sel=std::max(0,sel-1); rebuild=true;
+            }
+          }
+        }
+        if(sel<top) top=sel;
+        if(sel>=top+vis) top=sel-vis+1;
+      }
+      if(rebuild) break;
+      drawPage();
+      SDL_RenderPresent(g_ren); waitForNextFrame();
+    }
+  }
+}
+
 enum class BrowserMode { SelectFolder, SelectFile, SelectCard, Manage };
-enum class BrowserItemKind { Use, Up, Paste, Favorite, Directory, File, Location };
+enum class BrowserItemKind { Use, Up, Paste, Favorite, Directory, File, Location, Smb, ManageSmb };
 struct BrowserItem {
   std::string label,path;
   BrowserItemKind kind=BrowserItemKind::File;
@@ -3231,8 +3641,38 @@ struct BrowserItem {
         value(std::move(itemValue)) {}
 };
 
+static bool onSmbShare(const std::string &path) {
+  for(const auto &share:loadSmbSharesFromStore())
+    if(pathAtOrBelow(path,SwitchStorage::SmbRootPath(share.id))) return true;
+  return false;
+}
+
+// False when the path is on a share that could not be connected.
+static bool ensurePathMounted(const std::string &path) {
+  for(const auto &share:loadSmbSharesFromStore()){
+    if(!pathAtOrBelow(path,SwitchStorage::SmbRootPath(share.id))) continue;
+    return SwitchStorage::IsSmbMounted(share.id)||mountSmbInteractive(share);
+  }
+  return true;
+}
+
+// A game folder or pinned folder on a share: the share connects at startup from then on.
+static void ensureSavedPathMountedAtStartup(const std::string &path) {
+  auto shares=loadSmbSharesFromStore();
+  bool changed=false;
+  for(auto &share:shares){
+    if(pathAtOrBelow(path,SwitchStorage::SmbRootPath(share.id))&&!share.autoMount){
+      share.autoMount=true;
+      changed=true;
+    }
+  }
+  if(changed) saveSmbShares(shares);
+}
+
+// networkShares: the SMB shares among the locations (not for the cores' own files, such as the BIOS: a core connects only
+// the share its game is on).
 static std::vector<BrowserItem> browserItems(const std::string &current,BrowserMode mode,bool &opened,
-                                              std::string_view extensions) {
+                                              std::string_view extensions,bool networkShares) {
   std::vector<BrowserItem> items; opened=true;
   if(current.empty()){
     items.push_back({"SD card","sdmc:/",BrowserItemKind::Location,true,"Internal SD storage"});
@@ -3240,8 +3680,16 @@ static std::vector<BrowserItem> browserItems(const std::string &current,BrowserM
     for(const auto &drive:usbDrives())
       items.push_back({drive.label,drive.root,BrowserItemKind::Location,true,drive.detail});
 #endif
+    if(networkShares) for(const auto &share:loadSmbSharesFromStore()){
+      bool mounted=SwitchStorage::IsSmbMounted(share.id);
+      std::string label="SMB - "+(share.name.empty()?share.share:share.name)+(mounted?"":" (disconnected)");
+      items.push_back({label,SwitchStorage::SmbBrowsePath(share),BrowserItemKind::Smb,true,
+                       mounted?"SMB - Connected":"SMB - Connect"});
+    }
     for(const auto &favorite:loadFavoriteFolders())
-      items.push_back({"Pinned - "+favorite,favorite,BrowserItemKind::Location,true,"Pinned folder"});
+      if(networkShares||!onSmbShare(favorite))
+        items.push_back({"Pinned - "+favorite,favorite,BrowserItemKind::Location,true,"Pinned folder"});
+    if(networkShares) items.push_back({"Manage SMB shares","",BrowserItemKind::ManageSmb,true,"Add / edit / connect"});
     return items;
   }
   if(mode==BrowserMode::SelectFolder) items.push_back({"[ Use this folder ]",current,BrowserItemKind::Use,true,current});
@@ -3286,12 +3734,23 @@ static std::vector<BrowserItem> browserItems(const std::string &current,BrowserM
   return items;
 }
 
+// A folder on a share is read behind the busy screen: the network can take a while.
+static std::vector<BrowserItem> browserItemsResponsive(const std::string &current,BrowserMode mode,bool &opened,
+                                                       std::string_view extensions,bool networkShares) {
+  if(current.empty()||!onSmbShare(current)) return browserItems(current,mode,opened,extensions,networkShares);
+  std::vector<BrowserItem> items;
+  runBusyTask("Reading network folder",current,
+              [&]{ items=browserItems(current,mode,opened,extensions,networkShares); });
+  return items;
+}
+
 static bool toggleFavorite(const std::string &path) {
   auto favorites=loadFavoriteFolders(); std::string identity=pathIdentity(path);
   auto iterator=std::find_if(favorites.begin(),favorites.end(),[&](const std::string &entry){ return pathIdentity(entry)==identity; });
   bool pinned=iterator==favorites.end();
   if(pinned){
     if(favorites.size()>=24){ toastStatic("Maximum of 24 pinned folders"); return false; }
+    ensureSavedPathMountedAtStartup(path);
     favorites.push_back(normalizeLocationPath(path));
   }
   else favorites.erase(iterator);
@@ -3339,13 +3798,14 @@ static bool browserActions(const BrowserItem &item,BrowserMode mode,const Dropdo
 }
 
 static std::string runFileBrowser(const std::string &start,BrowserMode mode,const char *selectionTitle=nullptr,
-                                  std::string_view extensions={}) {
+                                  std::string_view extensions={},bool networkShares=true) {
   std::string current=normalizeLocationPath(start);
+  if(!current.empty()&&!ensurePathMounted(current)) current.clear();
   int sel=0,top=0;
   // One source of truth for the row geometry, shared by the draw and the tap test.
   const int listY=topBarH()+32,rowH=46;
   for(;;){
-    bool opened=false; auto items=browserItems(current,mode,opened,extensions);
+    bool opened=false; auto items=browserItemsResponsive(current,mode,opened,extensions,networkShares);
     if(!opened){ modalMessage(uiText("Folder unavailable").c_str(),{current,"",uiText("The device may be disconnected.")}); current.clear(); sel=top=0; continue; }
     int n=(int)items.size(),vis=std::max(1,(SH-listY-settingsFooterReserve())/rowH); if(n==0){ current.clear(); continue; }
     sel=std::max(0,std::min(sel,n-1)); if(sel<top)top=sel; if(sel>=top+vis)top=sel-vis+1;
@@ -3404,8 +3864,11 @@ static std::string runFileBrowser(const std::string &start,BrowserMode mode,cons
           if(item.kind==BrowserItemKind::Paste){ executePaste(current); rebuild=true; }
           else if(item.kind==BrowserItemKind::Favorite){ toggleFavorite(current); rebuild=true; }
           else if(item.kind==BrowserItemKind::Up){ current=item.path; sel=top=0; rebuild=true; }
+          else if(item.kind==BrowserItemKind::ManageSmb){ networkSharesScreen(); sel=top=0; rebuild=true; }
           else if(item.kind==BrowserItemKind::Directory){ current=item.path; sel=top=0; rebuild=true; }
-          else if(item.kind==BrowserItemKind::Location){ current=item.path; sel=top=0; rebuild=true; }
+          else if(item.kind==BrowserItemKind::Location||item.kind==BrowserItemKind::Smb){
+            if(ensurePathMounted(item.path)){ current=item.path; sel=top=0; rebuild=true; }
+          }
         }
         if(sel<top) top=sel;
         if(sel>=top+vis) top=sel-vis+1;
@@ -3610,7 +4073,7 @@ static void editOptionPath(const Opt &option)
   else if(std::string_view(option.key)=="Filenames/BIOS") start=BIOS_DIR;
   else start=DATA_DIR;
   const std::string selected=runFileBrowser(start,card?BrowserMode::SelectCard:BrowserMode::SelectFile,option.label,
-                                            option.extension?option.extension:"");
+                                            option.extension?option.extension:"",false);
   if(!selected.empty()) iniSet(option.key,selected.c_str());
 }
 
@@ -4344,7 +4807,7 @@ static void gameSourcesScreen() {
               if(std::any_of(sources.begin(),sources.end(),[&](const std::string &path){ return pathIdentity(path)==identity; })){
                 toastStatic("Folder already added");
               } else {
-                sources.push_back(selected); saveGameSources(sources); g_rescanAfterSettings=true; sel=(int)sources.size();
+                ensureSavedPathMountedAtStartup(selected); sources.push_back(selected); saveGameSources(sources); g_rescanAfterSettings=true; sel=(int)sources.size();
               }
               rebuild=true;
             }
@@ -4357,7 +4820,7 @@ static void gameSourcesScreen() {
                 std::string identity=pathIdentity(selected); bool duplicate=false;
                 for(size_t i=0;i<sources.size();i++) if(i!=index&&pathIdentity(sources[i])==identity) duplicate=true;
                 if(duplicate){ toastStatic("Folder already added"); }
-                else { sources[index]=selected; saveGameSources(sources); g_rescanAfterSettings=true; }
+                else { ensureSavedPathMountedAtStartup(selected); sources[index]=selected; saveGameSources(sources); g_rescanAfterSettings=true; }
                 rebuild=true;
               }
             } else if(action==1&&index>0){ std::swap(sources[index],sources[index-1]); saveGameSources(sources); sel--; g_rescanAfterSettings=true; rebuild=true; }
@@ -4379,12 +4842,13 @@ static void gameSourcesScreen() {
 
 static void libraryStorageScreen() {
   static int savedSelection=0;
-  constexpr int rowCount=3;
+  constexpr int rowCount=4;
   const int rowHeight=settingsRowH(),startY=settingsListY()+40;
   int sel=std::max(0,std::min(savedSelection,rowCount-1));
   auto openRow=[&](){
     if(sel==0) gameSourcesScreen();
     else if(sel==1) runFileManager();
+    else if(sel==2) networkSharesScreen();
     else downloadAllCovers();
     beginScreenFx();
   };
@@ -4403,7 +4867,7 @@ static void libraryStorageScreen() {
       if(event.cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_UP) sel=(sel+rowCount-1)%rowCount;
       else if(event.cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_DOWN) sel=(sel+1)%rowCount;
       else if(event.cbutton.button==BTN_CONFIRM) openRow();
-      else if(event.cbutton.button==BTN_X&&sel==2){
+      else if(event.cbutton.button==BTN_X&&sel==3){
         showHelpCard("Library & storage","Download covers","Library artwork",
                      "Downloads missing covers and Classic backgrounds from SteamGridDB. Existing local artwork is kept.",
                      nullptr,"Launcher action");
@@ -4420,17 +4884,25 @@ static void libraryStorageScreen() {
     float target=(float)(startY+sel*rowHeight+2);
     g_hy=(!g_uiAnimations||g_hy<0)?target:g_hy+(target-g_hy)*0.30f;
     drawRowHighlight(colX,(int)g_hy,colW,rowHeight-4);
+    auto shares=loadSmbSharesFromStore(); size_t mounted=0;
+    for(const auto &share:shares) if(SwitchStorage::IsSmbMounted(share.id)) mounted++;
     size_t folderCount=loadGameSources().size();
     std::string folderValue=std::to_string(folderCount)+(folderCount==1?" folder":" folders");
-    const char *labels[rowCount]={"Game folders","File manager","Download covers"};
-    const char *values[rowCount]={folderValue.c_str(),tr("SD card"),"SteamGridDB"};
+    std::string smbValue=std::to_string(mounted)+" / "+std::to_string(shares.size())+" connected";
+#ifdef __SWITCH2__
+    const char *fileLocations="SD / SMB";
+#else
+    const char *fileLocations="SD / USB / SMB";
+#endif
+    const char *labels[rowCount]={"Game folders","File manager","SMB network shares","Download covers"};
+    const char *values[rowCount]={folderValue.c_str(),fileLocations,smbValue.c_str(),"SteamGridDB"};
     for(int row=0;row<rowCount;row++){
       const int slot=startY+row*rowHeight; const bool current=row==sel;
       drawSettingsRowText(tr(labels[row]),values[row],slot,colW,labelX,valX,current,
                           current?COL_VAL:COL_TXT,current?COL_VAL:COL_DIM,false,rowHeight);
     }
-    FootItem footer[3]={{"A",sel==2?"Select":"Open"},{"X","Info"},{"B","Back"}};
-    if(sel==2) drawFooterHints(footer,3,SH-26);
+    FootItem footer[3]={{"A",sel==3?"Select":"Open"},{"X","Info"},{"B","Back"}};
+    if(sel==3) drawFooterHints(footer,3,SH-26);
     else { footer[1]=footer[2];drawFooterHints(footer,2,SH-26); }
     drawFadeIn(); SDL_RenderPresent(g_ren); waitForNextFrame();
   }
@@ -4662,7 +5134,7 @@ static void runSettingsRoot(const char *ctx) {
                        nullptr,"Settings category");
         else if(global&&sel==libraryRow)
           showHelpCard("Settings","Library & storage","Game and file management",
-                       "Manages the scanned game folders on the SD card, files, and cover downloads.",
+                       "Manages the scanned game folders, files, SMB network shares, and cover downloads.",
                        nullptr,"Settings category");
         else if(global&&sel==retroAchievementsRow)
           showHelpCard("Settings","RetroAchievements","Online achievements",
@@ -6475,6 +6947,10 @@ static void cleanupLauncher() {
   LauncherUpdate_Shutdown();
   stopGameScan();
   stopCoverDecodeWorker();
+  // (the shares' connections close before the network goes)
+  SwitchStorage::SetUsbStatusCallback(nullptr);
+  stopAutoMountShares();
+  SwitchStorage::Shutdown();
   saveLibraryIdentities();
   for(auto &game:g_games) releaseGameArtwork(game);
   clearTextCaches();
@@ -6786,9 +7262,15 @@ int main(int argc, char **argv){
   std::vector<std::string> gamePaths=loadGameSources();
   for(const auto &path:gamePaths) launcherLog("game folder: %s",path.c_str());
   LauncherUpdate_SetWakeCallback(updaterWake,nullptr);
+  SwitchStorage::SetUsbStatusCallback(storageStatusWake);
 #ifdef __SWITCH2__
+  startAutoMountShares();
   scanGames(gamePaths);
 #else
+  // (and the share a shortcut's game is on, even one that does not connect at startup)
+  std::string shortcutPath;
+  for(const auto &record:g_libraryIdentities) if(!shortcutKey.empty()&&record.id==shortcutKey) shortcutPath=record.canonicalPath;
+  startAutoMountShares(shortcutPath);
   scanGames(shortcutScanOrder(gamePaths,shortcutKey));
 #endif
 
@@ -6895,6 +7377,19 @@ libraryLoop:
       if(keepLibrarySelection) if(Game *selected=visibleGame(sel)) selectedKey=selected->key;
       pumpGameScan();
       sel=visibleIndexForKey(selectedKey);
+    }
+    {
+      // Shares connected after the library was scanned (Manage SMB shares): their game folders are scanned again.
+      const auto mountRun=g_smbAutoMount;
+      const auto mountedRoots=pumpAutoMountShares();
+      if(mountRun&&mountRun!=g_scannedAutoMount.lock()&&
+         std::any_of(gamePaths.begin(),gamePaths.end(),[&](const std::string &path){
+           return std::any_of(mountedRoots.begin(),mountedRoots.end(),[&](const std::string &root){ return pathAtOrBelow(path,root); });
+         })){
+        scanGames(gamePaths);
+        sel=top=0;
+        keepLibrarySelection=false;
+      }
     }
 #ifndef __SWITCH2__
     if(shortcutPending){
