@@ -1,8 +1,9 @@
 # ARMSX2-nx launcher for the Switch 2 (kaiHEN): armsx2-nx2.nro, an SDL 2 game library that writes the cores' settings
-# (inis/PCSX2.ini) and chainloads the renderer's core. Built with libounce and the Switch 2 Mesa SDK's EGL.
+# (inis/PCSX2.ini) and chainloads the renderer's core. Built with libounce and the Switch 2 Mesa SDK's EGL. SMB network
+# shares come from libsmb2 (switch/storage, shared with the cores), built by the Drako3D core.
 #
 #   make [CORE_DRAKO3D=<armsx2_drako3d.nro>] [CORE_VULKAN=<armsx2_vulkan.nro>] [CORE_OPENGL=<armsx2_opengl.nro>]
-#        [SWITCH2_MESA_SDK=../deps/switch2_mesa_sdk]
+#        [SWITCH2_MESA_SDK=../deps/switch2_mesa_sdk] [LIBSMB2_INCLUDE=<libsmb2/include>] [LIBSMB2_LIB=<libsmb2.a>]
 #
 # The cores (switch/build-switch2.sh drako3d, vulkan and opengl) travel in the NRO's romfs (emu/), with their SHA-256
 # for the launcher's copy on the SD card: switch/build-switch2-all.sh builds the three, then this.
@@ -26,9 +27,9 @@ include $(DEVKITPRO)/libounce/switch2_rules
 
 TARGET		:=	armsx2-nx2
 BUILD		:=	build
-SOURCES		:=	source ../nx2
+SOURCES		:=	source ../nx2 ../storage
 DATA		:=	data
-INCLUDES	:=	source ../nx2
+INCLUDES	:=	source ../nx2 ../storage
 # romfs/ and the cores, staged
 ROMFS		:=	$(BUILD)/romfs
 ICON		:=	icon.jpg
@@ -36,6 +37,8 @@ SWITCH2_MESA_SDK	?=	$(TOPDIR)/../deps/switch2_mesa_sdk
 CORE_DRAKO3D	?=	$(TOPDIR)/../../build-switch2-drako3d/switch/app/armsx2_drako3d.nro
 CORE_VULKAN	?=	$(TOPDIR)/../../build-switch2-vulkan/switch/app/armsx2_vulkan.nro
 CORE_OPENGL	?=	$(TOPDIR)/../../build-switch2-opengl/switch/app/armsx2_opengl.nro
+LIBSMB2_INCLUDE	?=	$(TOPDIR)/../../build-switch2-drako3d/_deps/libsmb2-src/include
+LIBSMB2_LIB	?=	$(TOPDIR)/../../build-switch2-drako3d/_deps/libsmb2-build/lib/libsmb2.a
 
 ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
 LTOFLAGS	:=	-flto=auto -fuse-linker-plugin
@@ -48,7 +51,7 @@ CFLAGS	:=	$(SDL_CFLAGS) -Wall -Wextra -O3 -DNDEBUG $(LTOFLAGS) -ffunction-sectio
 			-ffile-prefix-map=$(CURDIR)=. -fmacro-prefix-map=$(CURDIR)=. \
 			-DARMSX2NX_VERSION='"$(APP_VERSION)"' \
 			-DARMSX2NX_RELEASE_VERSION='"$(RELEASE_VERSION)"' $(ARCH) $(DEFINES)
-CFLAGS	+=	$(INCLUDE) -D_GNU_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64
+CFLAGS	+=	$(INCLUDE) -I$(LIBSMB2_INCLUDE) -D_GNU_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -std=gnu++20
 
@@ -63,7 +66,7 @@ LDFLAGS	=	-specs=$(DEVKITPRO)/libounce/switch.specs $(ARCH) $(LTOFLAGS) -Wl,-Map
 # (the SDK's libEGL.a is a linker script for its merged EGL/GL/NVK archive, -lmesa_local)
 MESA_LIBS	:=	$(SWITCH2_MESA_SDK)/lib/libEGL.a
 LIBS	:=	-lSDL2_ttf -lharfbuzz -lfreetype -lbz2 -lSDL2_image -lpng16 -ljpeg -lwebp -lSDL2 \
-			$(MESA_LIBS) -lcurl -lzstd -lexpat -lz -lstdc++ -lm -lpthread -lkaihen -lnx
+			$(MESA_LIBS) -lcurl -lzstd -lexpat -lz $(LIBSMB2_LIB) -lstdc++ -lm -lpthread -lkaihen -lnx
 
 LIBDIRS	:= $(SWITCH2_MESA_SDK) $(PORTLIBS) $(LIBNX)
 
@@ -116,6 +119,9 @@ $(warning "No Vulkan core ($(CORE_VULKAN)): this launcher will not start games w
 endif
 ifeq ($(wildcard $(CORE_OPENGL)),)
 $(warning "No OpenGL core ($(CORE_OPENGL)): this launcher will not start games with the OpenGL and Zink renderers")
+endif
+ifeq ($(wildcard $(LIBSMB2_LIB)),)
+$(error "No libsmb2 ($(LIBSMB2_LIB)): build the Drako3D core first (switch/build-switch2.sh drako3d)")
 endif
 STATIC_ROMFS	:=	$(patsubst romfs/%,$(ROMFS)/%,$(shell find romfs -type f))
 STAGED_CORES	:=	$(foreach core,$(CORES),$(ROMFS)/emu/$(notdir $(core)))
@@ -170,7 +176,7 @@ $(OUTPUT).nro : $(APP_ICON) $(ROMFS_FILES) $(TOPDIR)/Makefile
 $(MESA_LIBS):
 	@test -f "$@" || { echo "Missing $@: switch/build-switch2.sh vulkan prepares the Switch 2 Mesa SDK" >&2; exit 1; }
 
-$(OUTPUT).elf	:	$(OFILES) $(MESA_LIBS)
+$(OUTPUT).elf	:	$(OFILES) $(MESA_LIBS) $(LIBSMB2_LIB)
 
 $(OFILES_SRC)	: $(HFILES_BIN) $(TOPDIR)/Makefile
 

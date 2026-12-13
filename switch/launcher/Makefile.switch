@@ -1,10 +1,12 @@
 # ARMSX2-nx launcher for the Switch: armsx2-nx.nro, the same SDL 2 game library as the Switch 2's (Makefile), built
 # with libnx. Its EGL is devkitPro's stock switch-mesa 20.1.0, which the portlibs' SDL 2 expects, like the user's other
-# Switch launchers; the cores get the Switch Mesa SDK. USB drives come from libusbhsfs, built by the Deko3D core.
+# Switch launchers; the cores get the Switch Mesa SDK. USB drives come from libusbhsfs and SMB network shares from
+# libsmb2 (switch/storage, shared with the cores), both built by the Deko3D core.
 #
 #   make -f Makefile.switch LAUNCHER_MESA20_ROOT=<switch-mesa 20.1.0's portlibs/switch>
 #        [CORE_DEKO3D=<armsx2_deko3d.nro>] [CORE_VULKAN=<armsx2_vulkan.nro>] [CORE_OPENGL=<armsx2_opengl.nro>]
 #        [LIBUSBHSFS_INCLUDE=<libusbhsfs/include>] [LIBUSBHSFS_LIB=<liblibusbhsfs.a>]
+#        [LIBSMB2_INCLUDE=<libsmb2/include>] [LIBSMB2_LIB=<libsmb2.a>]
 #
 # The cores (switch/build-switch.sh deko3d, vulkan and opengl) travel in the NRO's romfs (emu/), with their SHA-256
 # for the launcher's copy on the SD card: switch/build-switch-all.sh builds the three, then this. So does what the HOME
@@ -26,9 +28,9 @@ include $(DEVKITPRO)/libnx/switch_rules
 
 TARGET		:=	armsx2-nx
 BUILD		:=	build_switch
-SOURCES		:=	source
+SOURCES		:=	source ../storage
 DATA		:=	data
-INCLUDES	:=	source ../nx2
+INCLUDES	:=	source ../nx2 ../storage
 # romfs/ and the cores, staged
 ROMFS		:=	$(BUILD)/romfs
 ICON		:=	icon.jpg
@@ -37,6 +39,8 @@ CORE_VULKAN	?=	$(TOPDIR)/../../build-switch-vulkan/switch/app/armsx2_vulkan.nro
 CORE_OPENGL	?=	$(TOPDIR)/../../build-switch-opengl/switch/app/armsx2_opengl.nro
 LIBUSBHSFS_INCLUDE	?=	$(TOPDIR)/../../build-switch-deko3d/_deps/libusbhsfs-src/include
 LIBUSBHSFS_LIB	?=	$(TOPDIR)/../../build-switch-deko3d/_deps/libusbhsfs-build/liblibusbhsfs.a
+LIBSMB2_INCLUDE	?=	$(TOPDIR)/../../build-switch-deko3d/_deps/libsmb2-src/include
+LIBSMB2_LIB	?=	$(TOPDIR)/../../build-switch-deko3d/_deps/libsmb2-build/lib/libsmb2.a
 LAUNCHER_MESA20_ROOT	?=
 
 ifeq ($(strip $(LAUNCHER_MESA20_ROOT)),)
@@ -54,7 +58,8 @@ CFLAGS	:=	$(SDL_CFLAGS) -Wall -Wextra -O3 -DNDEBUG $(LTOFLAGS) -ffunction-sectio
 			-ffile-prefix-map=$(CURDIR)=. -fmacro-prefix-map=$(CURDIR)=. -D__SWITCH__ \
 			-DARMSX2NX_VERSION='"$(APP_VERSION)"' \
 			-DARMSX2NX_RELEASE_VERSION='"$(RELEASE_VERSION)"' $(ARCH) $(DEFINES)
-CFLAGS	+=	$(INCLUDE) -I$(LIBUSBHSFS_INCLUDE) -D_GNU_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64
+CFLAGS	+=	$(INCLUDE) -I$(LIBUSBHSFS_INCLUDE) -I$(LIBSMB2_INCLUDE) -D_GNU_SOURCE -D_LARGEFILE64_SOURCE \
+			-D_FILE_OFFSET_BITS=64
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -std=gnu++20
 
@@ -66,7 +71,7 @@ LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) $(LTOFLAGS) -Wl,-Map,$(
 # turbojpeg encodes the game forwarders' icons.
 LIBS	:=	-lSDL2_ttf -lharfbuzz -lfreetype -lbz2 -lSDL2_image -lpng16 -lturbojpeg -ljpeg -lwebp -lSDL2 \
 			-lEGL -lGLESv2 -lglapi -ldrm_nouveau -lcurl -lzstd -lexpat -lz \
-			$(LIBUSBHSFS_LIB) -lntfs-3g -lstdc++ -lm -lpthread -lnx
+			$(LIBUSBHSFS_LIB) -lntfs-3g $(LIBSMB2_LIB) -lstdc++ -lm -lpthread -lnx
 
 LIBDIRS	:= $(LAUNCHER_MESA20_ROOT) $(PORTLIBS) $(LIBNX)
 
@@ -122,6 +127,9 @@ $(warning "No OpenGL core ($(CORE_OPENGL)): this launcher will not start games w
 endif
 ifeq ($(wildcard $(LIBUSBHSFS_LIB)),)
 $(error "No libusbhsfs ($(LIBUSBHSFS_LIB)): build the Deko3D core first (switch/build-switch.sh deko3d)")
+endif
+ifeq ($(wildcard $(LIBSMB2_LIB)),)
+$(error "No libsmb2 ($(LIBSMB2_LIB)): build the Deko3D core first (switch/build-switch.sh deko3d)")
 endif
 STATIC_ROMFS	:=	$(patsubst romfs/%,$(ROMFS)/%,$(shell find romfs -type f))
 STAGED_CORES	:=	$(foreach core,$(CORES),$(ROMFS)/emu/$(notdir $(core)))
@@ -182,7 +190,7 @@ $(OUTPUT).nro	:	$(OUTPUT).elf $(OUTPUT).nacp
 ROMFS_FILES := $(shell find $(TOPDIR)/$(ROMFS) -type f)
 $(OUTPUT).nro : $(APP_ICON) $(ROMFS_FILES) $(TOPDIR)/Makefile.switch
 
-$(OUTPUT).elf	:	$(OFILES) $(LIBUSBHSFS_LIB)
+$(OUTPUT).elf	:	$(OFILES) $(LIBUSBHSFS_LIB) $(LIBSMB2_LIB)
 
 $(OFILES_SRC)	: $(HFILES_BIN) $(TOPDIR)/Makefile.switch
 

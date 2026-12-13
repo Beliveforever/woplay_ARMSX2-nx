@@ -22,10 +22,17 @@ if(NOT NINTENDO_SWITCH2)
 	target_compile_definitions(yadokari PRIVATE YADOKARI_USB_STORAGE=1)
 endif()
 
+# SMB network shares (switch/storage, shared with the launcher): the launcher's game can be on one.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Smb2.cmake")
+target_sources(yadokari PRIVATE
+	"${CMAKE_CURRENT_SOURCE_DIR}/../storage/SwitchStorage.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/../storage/SwitchPosixCompat.cpp")
+
 target_include_directories(yadokari PRIVATE
 	"${CMAKE_BINARY_DIR}/common/include"
 	"${CMAKE_SOURCE_DIR}"
 	"${CMAKE_SOURCE_DIR}/pcsx2"
+	"${CMAKE_CURRENT_SOURCE_DIR}/../storage"
 )
 
 set(YADOKARI_NRO_VERSION "${ARMSX2_VERSION}")
@@ -44,6 +51,7 @@ target_link_libraries(yadokari PRIVATE
 	PCSX2_FLAGS
 	-Wl,--end-group
 )
+target_link_libraries(yadokari PRIVATE smb2)
 if(NOT NINTENDO_SWITCH2)
 	target_link_libraries(yadokari PRIVATE libusbhsfs "${USBHSFS_NTFS_3G}")
 endif()

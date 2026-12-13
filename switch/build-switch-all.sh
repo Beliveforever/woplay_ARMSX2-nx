@@ -7,7 +7,8 @@
 # Environment: BUILD_JOBS (all cores), ARMSX2_VERSION (1.0.2), RELEASE_DIR (build-switch-release), SKIP_CORES (1:
 #              embed the cores already built in build-switch-deko3d, build-switch-vulkan and build-switch-opengl),
 #              LAUNCHER_MESA20_PACKAGE (devkitPro's switch-mesa 20.1.0 package, by default the one pacman cached),
-#              and ARMSX2_SWITCH_MESA_SDK_ZIP, UAM_ROOT and ARMSX2_LIBUSBHSFS_SOURCE (see switch/build-switch.sh).
+#              and ARMSX2_SWITCH_MESA_SDK_ZIP, UAM_ROOT, ARMSX2_LIBUSBHSFS_SOURCE and ARMSX2_LIBSMB2_SOURCE (see
+#              switch/build-switch.sh).
 set -euo pipefail
 
 # MSYS2's tools first (devkitPro's CMake files refuse a CLANGARM64 cmake).
@@ -25,7 +26,7 @@ esac
 if [[ "${SKIP_CORES:-0}" == 1 ]]; then
 	echo "[1/3] [2/3] Using the cores already built (SKIP_CORES=1)"
 else
-	# (the Deko3D core also builds libusbhsfs, which the launcher links)
+	# (the Deko3D core also builds libusbhsfs and libsmb2, which the launcher links)
 	echo "[1/3] Building the Deko3D core"
 	SWITCH_BUILD_DIR=build-switch-deko3d bash "${ROOT}/switch/build-switch.sh" deko3d
 
@@ -71,13 +72,17 @@ else
 	exit 1
 fi
 
-# libusbhsfs from the Deko3D core's build (its source is ARMSX2_LIBUSBHSFS_SOURCE when that build used one)
+# libusbhsfs and libsmb2 from the Deko3D core's build (their sources are ARMSX2_LIBUSBHSFS_SOURCE and
+# ARMSX2_LIBSMB2_SOURCE when that build used them)
 USBHSFS_SOURCE="${ARMSX2_LIBUSBHSFS_SOURCE:-${ROOT}/build-switch-deko3d/_deps/libusbhsfs-src}"
+SMB2_SOURCE="${ARMSX2_LIBSMB2_SOURCE:-${ROOT}/build-switch-deko3d/_deps/libsmb2-src}"
 
 make -C "${ROOT}/switch/launcher" -f Makefile.switch -j "${BUILD_JOBS}" RELEASE_VERSION="${ARMSX2_VERSION}" \
 	LAUNCHER_MESA20_ROOT="${MESA20_ROOT}" \
 	LIBUSBHSFS_INCLUDE="${USBHSFS_SOURCE}/include" \
 	LIBUSBHSFS_LIB="${ROOT}/build-switch-deko3d/_deps/libusbhsfs-build/liblibusbhsfs.a" \
+	LIBSMB2_INCLUDE="${SMB2_SOURCE}/include" \
+	LIBSMB2_LIB="${ROOT}/build-switch-deko3d/_deps/libsmb2-build/lib/libsmb2.a" \
 	CORE_DEKO3D="${ROOT}/build-switch-deko3d/switch/app/armsx2_deko3d.nro" \
 	CORE_VULKAN="${ROOT}/build-switch-vulkan/switch/app/armsx2_vulkan.nro" \
 	CORE_OPENGL="${ROOT}/build-switch-opengl/switch/app/armsx2_opengl.nro"

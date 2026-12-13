@@ -7,7 +7,7 @@
 # Usage: switch/build-switch2.sh drako3d|vulkan|opengl
 # Environment: BUILD_JOBS (all cores), ARMSX2_VERSION (1.0.2), SWITCH2_BUILD_DIR (build-switch2-<renderer>),
 #              ARMSX2_SWITCH2_MESA_SDK_ZIP (mesa-nx's Switch 2 SDK zip: NVK, EGL and OpenGL, and uam2rt for frame
-#              generation).
+#              generation), ARMSX2_LIBSMB2_SOURCE (a checkout of the pinned libsmb2 revision, instead of fetching it).
 set -euo pipefail
 
 # MSYS2's cmake and ninja (devkitPro's CMake files refuse others, such as a CLANGARM64 shell's).
@@ -50,6 +50,11 @@ bash "${ROOT}/switch/deps/prepare_mesa_sdk_switch2.sh" \
 	"${ARMSX2_SWITCH2_MESA_SDK_ZIP:-${ROOT}/../mesa-nx/dist/mesa-26.3.1-switch2-horizon-sdk.zip}" \
 	"${ROOT}/switch/deps/switch2_mesa_sdk"
 
+EXTRA_ARGS=()
+if [[ -n "${ARMSX2_LIBSMB2_SOURCE:-}" ]]; then
+	EXTRA_ARGS+=("-DFETCHCONTENT_SOURCE_DIR_LIBSMB2=${ARMSX2_LIBSMB2_SOURCE}")
+fi
+
 # (no precompiled headers: under MSYS2, CMake writes /c/... paths into them, which the native compiler cannot open)
 cmake -S . -B "${BUILD_PATH}" -G Ninja \
 	-DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/libounce/cmake/Switch2.cmake" \
@@ -57,7 +62,8 @@ cmake -S . -B "${BUILD_PATH}" -G Ninja \
 	-DARMSX2_SWITCH2_RENDERER="${RENDERER}" \
 	-DARMSX2_VERSION="${ARMSX2_VERSION}" \
 	-DENABLE_TESTS=OFF \
-	-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+	-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
+	"${EXTRA_ARGS[@]}"
 
 cmake --build "${BUILD_PATH}" --parallel "${BUILD_JOBS}" --target yadokari_nro -- -k "${NINJA_KEEP_GOING:-1}"
 

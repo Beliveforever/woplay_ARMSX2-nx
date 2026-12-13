@@ -8,7 +8,8 @@
 # Usage: switch/build-switch.sh deko3d|vulkan|opengl
 # Environment: BUILD_JOBS (all cores), ARMSX2_VERSION (1.0.2), SWITCH_BUILD_DIR (build-switch-<renderer>),
 #              ARMSX2_SWITCH_MESA_SDK_ZIP (mesa-nx's unified Switch SDK zip: NVK, EGL and OpenGL), UAM_ROOT (../uam),
-#              ARMSX2_LIBUSBHSFS_SOURCE (a checkout of the pinned libusbhsfs revision, instead of fetching it).
+#              ARMSX2_LIBUSBHSFS_SOURCE (a checkout of the pinned libusbhsfs revision, instead of fetching it),
+#              ARMSX2_LIBSMB2_SOURCE (the same for libsmb2).
 set -euo pipefail
 
 # MSYS2's cmake and ninja (devkitPro's CMake files refuse others, such as a CLANGARM64 shell's).
@@ -55,6 +56,9 @@ fi
 EXTRA_ARGS=()
 if [[ -n "${ARMSX2_LIBUSBHSFS_SOURCE:-}" ]]; then
 	EXTRA_ARGS+=("-DFETCHCONTENT_SOURCE_DIR_LIBUSBHSFS=${ARMSX2_LIBUSBHSFS_SOURCE}")
+fi
+if [[ -n "${ARMSX2_LIBSMB2_SOURCE:-}" ]]; then
+	EXTRA_ARGS+=("-DFETCHCONTENT_SOURCE_DIR_LIBSMB2=${ARMSX2_LIBSMB2_SOURCE}")
 fi
 
 # (no precompiled headers: under MSYS2, CMake writes /c/... paths into them, which the native compiler cannot open)
