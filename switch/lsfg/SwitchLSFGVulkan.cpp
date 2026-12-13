@@ -129,7 +129,7 @@ namespace
 			.extent = s_extent,
 			.swapchain_images = s_swapchain_images.data(),
 			.swapchain_image_count = static_cast<uint32_t>(s_swapchain_images.size()),
-			.shader_dll_path = SWITCH_LSFG_DLL_PATH,
+			.shader_dll_path = SwitchLSFG_DllPath(),
 			.pipeline_cache_path = SWITCH_LSFG_VK_PIPELINE_CACHE,
 			.flow_scale = flow_scale,
 			.performance_mode = performance,

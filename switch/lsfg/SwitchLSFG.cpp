@@ -51,6 +51,12 @@ namespace
 	}
 } // namespace
 
+const char* SwitchLSFG_DllPath()
+{
+	return !FileReadable(SWITCH_LSFG_SHARED_DLL_PATH) && FileReadable(SWITCH_LSFG_DLL_PATH) ? SWITCH_LSFG_DLL_PATH :
+		SWITCH_LSFG_SHARED_DLL_PATH;
+}
+
 void SwitchLSFG_Configure(bool deko3d)
 {
 	const bool requested = Host::GetBoolSettingValue("Switch", "FrameGeneration", false);
@@ -67,7 +73,8 @@ void SwitchLSFG_Configure(bool deko3d)
 	// (the Switch has no 120 Hz: a value the Switch 2 saved on the same SD card does not apply)
 	s_high_refresh.store(false, std::memory_order_release);
 #endif
-	const bool installed = FileReadable(SWITCH_LSFG_DLL_PATH);
+	const char* dll_path = SwitchLSFG_DllPath();
+	const bool installed = FileReadable(dll_path);
 	s_installed.store(installed, std::memory_order_release);
 	s_deko3d.store(deko3d, std::memory_order_release);
 	const bool prepared = requested && installed;
@@ -80,7 +87,7 @@ void SwitchLSFG_Configure(bool deko3d)
 	s_reset_session.store(false, std::memory_order_release);
 	s_speed_control_state.store(0, std::memory_order_release);
 	if (requested && !installed)
-		WARNING_LOG("LSFG: {} is missing, frame generation stays off", SWITCH_LSFG_DLL_PATH);
+		WARNING_LOG("LSFG: {} is missing, frame generation stays off", dll_path);
 	else if (prepared)
 		INFO_LOG("LSFG: prepared ({}, flow {}, {})", deko3d ? "Drako3D" : "Vulkan", s_flow_scale.load(),
 			s_performance.load() ? "performance" : "quality");

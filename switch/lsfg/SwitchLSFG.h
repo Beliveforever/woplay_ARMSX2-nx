@@ -8,7 +8,9 @@
 // lsfg-deko3d on the Drako3D core (deko3d/). The shaders come from the player's Lossless.dll at run time. The launcher
 // prepares it ([Switch] FrameGeneration...); each game starts with it off and the quick menu turns it on.
 
-// The DLL and the caches, on the SD card (newlib's default device).
+// The DLL and the caches, on the SD card (newlib's default device). The DLL is looked for in the folder homebrew shares
+// first, then in ARMSX2-nx's own.
+inline constexpr const char* SWITCH_LSFG_SHARED_DLL_PATH = "/config/lsfg/Lossless.dll";
 inline constexpr const char* SWITCH_LSFG_DLL_PATH = "/switch/armsx2-nx/lsfg/Lossless.dll";
 #ifdef __SWITCH2__
 inline constexpr const char* SWITCH_LSFG_VK_PIPELINE_CACHE = "/switch/armsx2-nx/cache/lsfg-vk-pipeline-cache.bin";
@@ -18,6 +20,9 @@ inline constexpr const char* SWITCH_LSFG_DEKO_CACHE_ROOT = "/switch/armsx2-nx/ca
 inline constexpr const char* SWITCH_LSFG_VK_PIPELINE_CACHE = "/switch/armsx2-nx/cache/lsfg-vk-pipeline-cache-switch.bin";
 inline constexpr const char* SWITCH_LSFG_DEKO_CACHE_ROOT = "/switch/armsx2-nx/cache/deko3d/lsfg-1";
 #endif
+
+// The DLL in use: the shared one, or ARMSX2-nx's own when only that one is there.
+const char* SwitchLSFG_DllPath();
 
 // Reads the launcher's settings and checks for the DLL. The Vulkan core calls it before it creates its Vulkan instance.
 void SwitchLSFG_Configure(bool deko3d);

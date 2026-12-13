@@ -72,7 +72,10 @@ static const char *GAMECFG_DIR = "sdmc:/switch/armsx2-nx/gamecfg";
 static const char *DEF_GAMEDIR = "sdmc:/switch/armsx2-nx/games";
 static const char *BIOS_DIR    = "sdmc:/switch/armsx2-nx/bios";
 static const char *MEMCARDS_DIR= "sdmc:/switch/armsx2-nx/memcards";
-// Frame generation's shaders come from the user's own Lossless.dll (Lossless Scaling), copied here.
+// Frame generation's shaders come from the user's own Lossless.dll (Lossless Scaling), in the folder homebrew shares or
+// in ARMSX2-nx's own.
+static const char *LSFG_SHARED_DIR= "sdmc:/config/lsfg";
+static const char *LSFG_SHARED_DLL= "sdmc:/config/lsfg/Lossless.dll";
 static const char *LSFG_DIR    = "sdmc:/switch/armsx2-nx/lsfg";
 static const char *LSFG_DLL    = "sdmc:/switch/armsx2-nx/lsfg/Lossless.dll";
 #ifdef __SWITCH2__
@@ -776,7 +779,7 @@ static SettingHelpInfo settingHelpFor(const Opt &option) {
   if(option.type==OT_SUBMENU) return {"Settings group",settingsScreenDescription(option.sub)};
   if(option.type==OT_STATUS)
     return {"Required component","Shows whether the Lossless Scaling frame-generation library is installed. LSFG cannot be "
-                                 "enabled until Lossless.dll is copied to sdmc:/switch/armsx2-nx/lsfg/."};
+                                 "enabled until Lossless.dll is copied to sdmc:/config/lsfg/."};
   return {"Setting","Changes this launcher or emulator option. Use the default value when troubleshooting an unexpected game-specific problem."};
 }
 
@@ -3464,7 +3467,7 @@ static bool lsfgDllInstalled() {
   static Uint32 checked=0;
   const Uint32 now=SDL_GetTicks();
   if(!checked||now-checked>=1000){
-    installed=regularFileExists(LSFG_DLL);
+    installed=regularFileExists(LSFG_SHARED_DLL)||regularFileExists(LSFG_DLL);
     checked=now?now:1;
   }
   return installed;
@@ -3525,7 +3528,7 @@ static void optSetChoice(const Opt &o,const char *value) {
   if(o.key&&!strcmp(o.key,FRAMEGEN_KEY)&&!strcmp(value,"true")&&!lsfgDllInstalled()){
     iniSet(o.key,"false");
     modalMessage(uiText("LSFG is not ready").c_str(),{uiText("Lossless.dll was not found."),uiText("Copy it to:"),
-                                                      LSFG_DLL,uiText("then enable LSFG again.")});
+                                                      LSFG_SHARED_DLL,uiText("then enable LSFG again.")});
     return;
   }
   iniSet(o.key,value);
@@ -6100,7 +6103,7 @@ static bool prepareLaunch(const std::string &key,const std::string &pathKey,cons
   }
   if(lsfgMissing)
     modalMessage(uiText("LSFG disabled for this launch").c_str(),
-                 {uiText("Lossless.dll was not found."),uiText("Copy it to:"),LSFG_DLL});
+                 {uiText("Lossless.dll was not found."),uiText("Copy it to:"),LSFG_SHARED_DLL});
   return true;
 }
 
@@ -6460,6 +6463,14 @@ static bool ensureDirectory(const char *path) {
   return stat(path,&st)==0&&S_ISDIR(st.st_mode);
 }
 
+// Lossless.dll in ARMSX2-nx's own folder moves to the shared one, unless that one has it already.
+static void shareLsfgDll() {
+  (void)ensureDirectory("sdmc:/config");
+  (void)ensureDirectory(LSFG_SHARED_DIR);
+  if(!regularFileExists(LSFG_SHARED_DLL)&&regularFileExists(LSFG_DLL)) rename(LSFG_DLL,LSFG_SHARED_DLL);
+  rmdir(LSFG_DIR); // stays while anything is in it
+}
+
 static void cleanupLauncher() {
   LauncherUpdate_Shutdown();
   stopGameScan();
@@ -6725,8 +6736,9 @@ int main(int argc, char **argv){
   g_griddbReady=griddb_global_init();
   if(!g_griddbReady&&R_SUCCEEDED(socketInitializeDefault())) g_storageSocketReady=true;
   launcherLog("network %s",g_griddbReady?"ready":"unavailable");
-  const char *directories[]={"sdmc:/switch",DATA_DIR,INIS_DIR,LOGS_DIR,EMU_HOST_DIR,COVERS_DIR,GAMECFG_DIR,DEF_GAMEDIR,BIOS_DIR,LSFG_DIR};
+  const char *directories[]={"sdmc:/switch",DATA_DIR,INIS_DIR,LOGS_DIR,EMU_HOST_DIR,COVERS_DIR,GAMECFG_DIR,DEF_GAMEDIR,BIOS_DIR};
   for(const char *directory:directories) if(!ensureDirectory(directory)) return startupFailure("Could not create the ARMSX2-nx data directories.");
+  shareLsfgDll();
   if(!updateRecoveryOk)
     modalMessage(uiText("Update recovery failed").c_str(),{updateRecoveryError,uiText("The installed launcher was left unchanged.")});
 

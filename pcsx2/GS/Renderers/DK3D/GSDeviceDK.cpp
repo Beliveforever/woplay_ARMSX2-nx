@@ -2178,7 +2178,7 @@ void GSDeviceDK::UpdateFrameGeneration()
 		m_lsfg_preparation_thread.Start([this, performance = config.performance]() {
 			Threading::SetNameOfCurrentThread("LSFG shaders");
 			m_lsfg_prepared = Deko3DLSFG::PrepareShaders(
-				performance, m_lsfg_preparation_cancel, SWITCH_LSFG_DLL_PATH, SWITCH_LSFG_DEKO_CACHE_ROOT);
+				performance, m_lsfg_preparation_cancel, SwitchLSFG_DllPath(), SWITCH_LSFG_DEKO_CACHE_ROOT);
 			m_lsfg_preparation_done.store(true, std::memory_order_release);
 		});
 	}
