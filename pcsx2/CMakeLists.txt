@@ -2133,9 +2133,15 @@ set_source_files_properties(PrecompiledHeader.cpp PROPERTIES HEADER_FILE_ONLY TR
 # vectoriser turns the integer code of eeMulArray into q0-q5 and overwrites the
 # caller's live floats. -mno-implicit-float keeps vector registers out of code
 # that does not ask for them. It is an attribute on each function, so it holds
-# in the LTO link, where -fno-slp-vectorize is forgotten.
+# in the LTO link, where -fno-slp-vectorize is forgotten. GCC has neither the flag nor
+# preserve_all, so with it the recompilers spill every vector register around these calls
+# (EEFPU_MODEL_CALL_SPARES_MOST in EeFpuModel.h).
 if(NOT MSVC)
-	set_source_files_properties(VUops.cpp FPU.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-mno-implicit-float")
+	set(model_call_flags -ffp-contract=off)
+	if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+		list(APPEND model_call_flags -mno-implicit-float)
+	endif()
+	set_source_files_properties(VUops.cpp FPU.cpp PROPERTIES COMPILE_OPTIONS "${model_call_flags}")
 endif()
 
 # The RAISR upscaler's scalar and NEON paths must round identically, so the only fused
