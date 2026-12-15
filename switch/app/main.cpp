@@ -526,6 +526,7 @@ namespace
 		PadDualshock2::Inputs::PAD_L1, PadDualshock2::Inputs::PAD_R1,
 		PadDualshock2::Inputs::PAD_L2, PadDualshock2::Inputs::PAD_R2,
 		PadDualshock2::Inputs::PAD_L3, PadDualshock2::Inputs::PAD_R3,
+		PadDualshock2::Inputs::PAD_ANALOG,
 	};
 	constexpr u64 SWITCH_BUTTONS[] = {
 		0, HidNpadButton_A, HidNpadButton_B, HidNpadButton_X, HidNpadButton_Y, HidNpadButton_L, HidNpadButton_R,

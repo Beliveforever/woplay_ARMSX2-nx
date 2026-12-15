@@ -583,6 +583,10 @@ struct SettingHelpEntry {
 };
 
 static const SettingHelpEntry SETTING_HELP[] = {
+  {"Pad1/SwitchAnalog", "Controller mapping",
+   "Maps the DualShock 2's ANALOG button, which switches the controller between digital and analog mode unless the game has locked it. Some games start in digital mode, where the sticks do nothing until it is pressed."},
+  {"Pad2/SwitchAnalog", "Controller mapping",
+   "Maps the DualShock 2's ANALOG button, which switches the controller between digital and analog mode unless the game has locked it. Some games start in digital mode, where the sticks do nothing until it is pressed."},
   {"Wrapper/Language", "Launcher language",
    "Selects the language used by the launcher. System follows the language configured on the Switch. Game names, paths, server messages and user-entered text are never translated."},
 #ifdef __SWITCH2__

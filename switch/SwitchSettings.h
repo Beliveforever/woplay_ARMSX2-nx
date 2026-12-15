@@ -147,6 +147,7 @@ inline constexpr PadBinding PAD_BINDINGS[] = {
   {"R2",                {"Pad1/SwitchR2","Pad2/SwitchR2"}, "ZR"},
   {"L3",                {"Pad1/SwitchL3","Pad2/SwitchL3"}, "StickL"},
   {"R3",                {"Pad1/SwitchR3","Pad2/SwitchR3"}, "StickR"},
+  {"Analog button",     {"Pad1/SwitchAnalog","Pad2/SwitchAnalog"}, "None"},
 };
 inline constexpr Choice C_rotation[] = {{"0°","0"}, {"90°","90"}, {"180°","180"}, {"270°","270"}};
 inline constexpr Choice C_tv[] = {{"Off","0"}, {"Scanlines","1"}, {"Diagonal","2"}, {"Triangular","3"},
