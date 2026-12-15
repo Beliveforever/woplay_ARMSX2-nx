@@ -488,7 +488,7 @@ static bool populateMissingSettings() {
   for (const Screen &screen : g_screens) {
     for (int i = 0; i < screen.n; i++) {
       const Opt &option = screen.opts[i];
-      if (!option.key || storeHas(g_global, option.key)) continue;
+      if (!option.key || storeHas(g_global, option.key) || !strcmp(option.key, BOOT_ELF_KEY)) continue;
       const char *value = emulatorSettingsKey(option.key) ? storeGet(emulator, option.key, option.def) : option.def;
       for(const auto &clamp:CLAMP_MODES) {
         if(strcmp(option.key,clamp.key)!=0) continue;
@@ -728,6 +728,10 @@ static const SettingHelpEntry SETTING_HELP[] = {
    "Skips EE cycles to reduce CPU load. It can cause slowdowns or glitches."},
   {"EmuCore/EnableFastBoot", "Boot",
    "Skips the PS2 BIOS intro and boots the game directly."},
+  {BOOT_ELF_KEY, "Boot",
+   "Boots this ELF instead of the one on the disc, with the game's disc image still inserted: the way mods such as Persona 3 FES's are played. .elf files are listed, and files named like a disc's (SLUS_216.21). Y clears it."},
+  {"EmuCore/HostFs", "Boot",
+   "Lets the game read and write files in the folder of its boot ELF through the PS2's host: device. Mods that load their files from beside the ELF need it. With no boot ELF, host: is the folder of the disc image."},
   {"EmuCore/Speedhacks/VU1ThreadChoice", "Performance",
    "Runs VU1 on its own thread (MTVU). A large speedup in most games. Automatic turns it on, except for the games the game database turns it off for."},
   {"EmuCore/Speedhacks/IOPThreadChoice", "Performance",
@@ -3452,8 +3456,18 @@ static void ensureSavedPathMountedAtStartup(const std::string &path) {
   if(changed) saveSmbShares(shares);
 }
 
+// A PS2 executable named as on the discs (SLUS_216.21), which has no .elf.
+static bool discExecutableName(std::string_view name) {
+  if(name.size()!=11||name[4]!='_'||name[8]!='.') return false;
+  for(size_t i=0;i<name.size();i++){
+    if(i==4||i==8) continue;
+    if(i<4?!std::isalpha((unsigned char)name[i]):!std::isdigit((unsigned char)name[i])) return false;
+  }
+  return true;
+}
+
 // networkShares: the SMB shares among the locations (not for the cores' own files, such as the BIOS: a core connects only
-// the share its game is on).
+// the shares its game and boot ELF are on).
 static std::vector<BrowserItem> browserItems(const std::string &current,BrowserMode mode,bool &opened,
                                               std::string_view extensions,bool networkShares) {
   std::vector<BrowserItem> items; opened=true;
@@ -3500,7 +3514,8 @@ static std::vector<BrowserItem> browserItems(const std::string &current,BrowserM
       std::string extension=dot==std::string::npos?std::string{}:path.substr(dot);
       std::transform(extension.begin(),extension.end(),extension.begin(),[](unsigned char value){return (char)std::tolower(value);});
       const std::string extensionList=","+std::string(extensions)+",";
-      if(extension.empty()||extensionList.find(","+extension+",")==std::string::npos) continue;
+      const bool executable=extensionList.find(",.elf,")!=std::string::npos&&discExecutableName(entry->d_name);
+      if(!executable&&(extension.empty()||extensionList.find(","+extension+",")==std::string::npos)) continue;
     }
     entries.push_back({std::string(entry->d_name)+(directory?"/":""),path,
                        directory?BrowserItemKind::Directory:BrowserItemKind::File,directory,
@@ -3690,6 +3705,10 @@ static bool isCpuBoostOption([[maybe_unused]] const Opt &option) {
 #endif
 }
 
+static bool isBootElfOption(const Opt &option) {
+  return option.key && strcmp(option.key,BOOT_ELF_KEY)==0;
+}
+
 static int choiceIdx(const Opt &o) {
   const char *cur = iniGet(o.key,o.def);
   if(o.ch==C_bool){
@@ -3766,7 +3785,7 @@ static void optValue(const Opt &o, char *out, int n) {
   else if (o.type==OT_TEXT || o.type==OT_FILE) {
     const char *value=iniGet(o.key,o.def);
     const std::string label=o.type==OT_FILE?fileNameOf(value):value;
-    snprintf(out,n,"%s",label.empty()?tr("Default"):label.c_str());
+    snprintf(out,n,"%s",label.empty()?tr(isBootElfOption(o)?"None":"Default"):label.c_str());
   }
 }
 static void optSetChoice(const Opt &o,const char *value) {
@@ -3855,8 +3874,11 @@ static bool resetOption(const Opt &option)
   return true;
 }
 
+// The game whose settings are open (empty for the global settings).
+static std::string g_settingsGamePath;
+
 // A text setting opens the keyboard; a file setting the file browser, from the folder of the current file (the BIOS
-// and memory card folders for a bare file name, which the cores look up there).
+// and memory card folders for a bare file name, which the cores look up there; the game's folder for a boot ELF).
 static void editOptionPath(const Opt &option)
 {
   const std::string current=iniGet(option.key,option.def);
@@ -3870,9 +3892,10 @@ static void editOptionPath(const Opt &option)
   if(current.find(":/")!=std::string::npos) start=parentFolder(current);
   else if(card) start=MEMCARDS_DIR;
   else if(std::string_view(option.key)=="Filenames/BIOS") start=BIOS_DIR;
+  else if(isBootElfOption(option)&&!g_settingsGamePath.empty()) start=parentFolder(g_settingsGamePath);
   else start=DATA_DIR;
   const std::string selected=runFileBrowser(start,card?BrowserMode::SelectCard:BrowserMode::SelectFile,option.label,
-                                            option.extension?option.extension:"",false);
+                                            option.extension?option.extension:"",isBootElfOption(option));
   if(!selected.empty()) iniSet(option.key,selected.c_str());
 }
 
@@ -3968,7 +3991,7 @@ static const char *settingsScreenDescription(int screen) {
     case SCR_SYSTEM:
       return "Memory cards, save state backups and autosaves, the BIOS and boot, and network and hard disk emulation.";
     case SCR_BOOT:
-      return "Chooses the BIOS (the first one in the bios folder when none is set) and how the PS2 boots.";
+      return "Chooses the BIOS (the first one in the bios folder when none is set) and how the PS2 boots, with a game's own boot ELF and the host filesystem for mods.";
     case SCR_NETWORK:
       return "Emulates the PS2 network adapter and hard disk drive, for online and HDD-capable games.";
     case SCR_RA_ADVANCED:
@@ -4142,6 +4165,13 @@ static void runSettings(int scr, const char *ctx) {
   if(g_active!=&g_global && isCpuBoostOption(S.opts[0])){
     ++S.opts;
     --S.n;
+  }
+  // The boot ELF is per game only.
+  std::vector<Opt> rows;
+  if(g_active==&g_global && std::any_of(S.opts,S.opts+S.n,isBootElfOption)){
+    std::copy_if(S.opts,S.opts+S.n,std::back_inserter(rows),[](const Opt &o){ return !isBootElfOption(o); });
+    S.opts=rows.data();
+    S.n=(int)rows.size();
   }
   int &sel=s_setSel[g_active==&g_global?0:1][scr];
   if(sel<0||sel>=S.n) sel=0;
@@ -5544,7 +5574,9 @@ static int perGameMenu(Game &g) {
           if(sel==MENU_LAUNCH) return 1;
           else if(sel==MENU_SETTINGS){
             g_active=&g_game;
+            g_settingsGamePath=g.path;
             runSettingsRoot(g.title.c_str());
+            g_settingsGamePath.clear();
             g_active=&g_global;
             mkdir(GAMECFG_DIR,0777);
             bool saved=true;
@@ -5709,18 +5741,20 @@ static bool ensureEmu(const char *core) {
   return expected.empty()||writeAtomicText(marker,expected+"\n");
 }
 
-// The core's handoff: [Launch] Path (the game) and Launcher (this NRO, chainloaded when the game ends). The core reads
-// it once and deletes it.
+// The core's handoff: [Launch] Path (the game), Elf (the game's boot ELF, if any) and Launcher (this NRO, chainloaded
+// when the game ends). The core reads it once and deletes it.
 // The game's own settings follow [Launch] in the handoff; the core puts them above the game database.
 #ifdef __SWITCH2__
 // Minus on a game: it starts with a GameShare session, another console playing one of its controllers
 static bool g_gameShareRequested=false;
 #endif
 
-static bool writeLaunchHandoff(const std::string &gamePath,const Store &overrides) {
-  if(gamePath.find_first_of("\r\n")!=std::string::npos||g_launcherNroPath.find_first_of("\r\n")!=std::string::npos)
+static bool writeLaunchHandoff(const std::string &gamePath,const std::string &bootElf,const Store &overrides) {
+  if(gamePath.find_first_of("\r\n")!=std::string::npos||bootElf.find_first_of("\r\n")!=std::string::npos||
+     g_launcherNroPath.find_first_of("\r\n")!=std::string::npos)
     return false;
   std::string text="[Launch]\nPath = "+gamePath+"\nLauncher = "+g_launcherNroPath+"\n";
+  if(!bootElf.empty()) text+="Elf = "+bootElf+"\n";
 #ifdef __SWITCH2__
   if(g_gameShareRequested) text+="GameShare = true\n";
 #endif
@@ -5757,6 +5791,7 @@ static bool prepareLaunch(const std::string &key,const std::string &pathKey,cons
     migrateThreadChoices(overrides);
     if(!overrides.kv.empty()) launcherLog("per-game settings: %s (%zu values)",profile.c_str(),overrides.kv.size());
   }
+  const std::string bootElf=storeGet(overrides,BOOT_ELF_KEY,"");
 #ifdef __SWITCH2__
   storeSet(effective,CPU_BOOST_KEY,
            !strcmp(storeGet(g_global,CPU_BOOST_KEY,"true"),"false")?"false":"true");
@@ -5818,7 +5853,7 @@ static bool prepareLaunch(const std::string &key,const std::string &pathKey,cons
   setLauncherCpuBoost(false);
 
   const bool configSaved=haveEmulator&&writeEmulatorSettings(effective);
-  const bool handoffSaved=configSaved&&writeLaunchHandoff(gamePath,overrides);
+  const bool handoffSaved=configSaved&&writeLaunchHandoff(gamePath,bootElf,overrides);
   launcherLog("core %s, PCSX2.ini %s, launch.ini %s",haveEmulator?"ready":"FAILED",
               configSaved?"written":"not written",handoffSaved?"written":"not written");
   if(!haveEmulator){

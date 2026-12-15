@@ -111,6 +111,8 @@ namespace
 	constexpr float STICK_DEADZONE = 0.15f;
 	constexpr u32 NUM_LOCAL_PLAYERS = 2;
 	std::string s_launch_image;
+	// A mod's ELF, booted with the game's disc inserted (VMBootParameters::elf_override).
+	std::string s_launch_elf;
 	std::unique_ptr<INISettingsInterface> s_launcher_game_settings;
 	std::string s_return_nro;
 
@@ -277,8 +279,9 @@ namespace
 	}
 #endif
 
-	// The launcher's handoff: [Launch] Path (the game) and Launcher (the NRO to chainload when it ends). Read once,
-	// then removed, so that starting the core again on its own does not boot the same game.
+	// The launcher's handoff: [Launch] Path (the game), Elf (the game's boot ELF, if any) and Launcher (the NRO to
+	// chainload when it ends). Read once, then removed, so that starting the core again on its own does not boot the
+	// same game.
 	void ReadLaunchHandoff()
 	{
 		if (!FileSystem::FileExists(LAUNCH_HANDOFF_PATH))
@@ -288,6 +291,7 @@ namespace
 		if (handoff->Load())
 		{
 			s_launch_image = handoff->GetStringValue("Launch", "Path", "");
+			s_launch_elf = handoff->GetStringValue("Launch", "Elf", "");
 			s_return_nro = handoff->GetStringValue("Launch", "Launcher", "");
 #ifdef __SWITCH2__
 			// Minus on the game in the launcher: it starts with a GameShare session
@@ -301,16 +305,16 @@ namespace
 		INFO_LOG("Launcher handoff: game '{}', return to '{}'", s_launch_image, s_return_nro);
 	}
 
-	// A game on one of the launcher's SMB shares (armsmb_<id>:/, see switch/storage/SwitchStorage.cpp): the share is
-	// connected with the launcher's settings for it. False, with the reason, when it cannot be.
-	bool MountLaunchShare(std::string* error)
+	// A game or boot ELF on one of the launcher's SMB shares (armsmb_<id>:/, see switch/storage/SwitchStorage.cpp): the
+	// share is connected with the launcher's settings for it. False, with the reason, when it cannot be.
+	bool MountLaunchShare(const std::string& path, std::string* error)
 	{
-		if (!s_launch_image.starts_with("armsmb_"))
+		if (!path.starts_with("armsmb_"))
 			return true;
 		for (const SwitchStorage::SmbShare& share : SwitchStorage::LoadSmbShares(LAUNCHER_SETTINGS_PATH))
 		{
 			const std::string root = SwitchStorage::SmbRootPath(share.id);
-			if (root.empty() || !s_launch_image.starts_with(root))
+			if (root.empty() || !path.starts_with(root))
 				continue;
 			if (!Horizon::EnsureNetworkInitialized())
 			{
@@ -440,7 +444,7 @@ namespace
 		ReportLaunchError(message);
 	}
 
-	bool BootInitialImage(const char* image_path)
+	bool BootInitialImage(const char* image_path, const std::string& elf_path)
 	{
 		if (!image_path || image_path[0] == '\0')
 			return true;
@@ -451,9 +455,15 @@ namespace
 			ReportLaunchError(fmt::format("The game file was not found:\n{}", image_path));
 			return false;
 		}
+		if (!elf_path.empty() && !FileSystem::FileExists(elf_path.c_str()))
+		{
+			ReportLaunchError(fmt::format("The game's boot ELF was not found:\n{}", elf_path));
+			return false;
+		}
 
 		VMBootParameters boot_params;
 		boot_params.filename = image_path;
+		boot_params.elf_override = elf_path;
 		auto hardcore_disable_callback = [](std::string reason, [[maybe_unused]] VMBootRestartCallback restart_callback) {
 			ReportLaunchError(fmt::format("This game cannot start in RetroAchievements hardcore mode:\n{}\n"
 										  "Turn hardcore mode off in the launcher's RetroAchievements settings.", reason));
@@ -859,6 +869,8 @@ int main(int argc, char* argv[])
 	{
 		if (s_launch_image.starts_with("ums"))
 			s_launch_image = HorizonUsbStorage::LocatePath(s_launch_image);
+		if (s_launch_elf.starts_with("ums"))
+			s_launch_elf = HorizonUsbStorage::LocatePath(s_launch_elf);
 		LogUsbVolumes();
 		HorizonUsbStorage::ConsumeChange();
 	}
@@ -867,7 +879,8 @@ int main(int argc, char* argv[])
 #endif
 	// (or on an SMB share, connected before the boot as well)
 	std::string share_error;
-	const bool share_mounted = MountLaunchShare(&share_error);
+	const bool share_mounted =
+		MountLaunchShare(s_launch_image, &share_error) && MountLaunchShare(s_launch_elf, &share_error);
 
 	AppletHookCookie applet_hook{};
 	appletHook(&applet_hook, AppletHookCallback, nullptr);
@@ -883,7 +896,7 @@ int main(int argc, char* argv[])
 	else
 	{
 		HorizonException::Breadcrumb("booting the launcher's game");
-		if (!BootInitialImage(s_launch_image.c_str()))
+		if (!BootInitialImage(s_launch_image.c_str(), s_launch_elf))
 			HorizonHost::RequestExit();
 	}
 

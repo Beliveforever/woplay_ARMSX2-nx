@@ -384,6 +384,8 @@ constexpr Translation s_text[] = {
     {"Controller 1", "Manette 1", "Controller 1", "Mando 1", "Controller 1", "Comando 1", "手柄 1", "手把 1"},
     {"Controller 2", "Manette 2", "Controller 2", "Mando 2", "Controller 2", "Comando 2", "手柄 2", "手把 2"},
     {"BIOS and boot", "BIOS et démarrage", "BIOS und Start", "BIOS y arranque", "BIOS e avvio", "BIOS e arranque", "BIOS 与启动", "BIOS 與啟動"},
+    {"Boot ELF", "ELF de démarrage", "Start-ELF", "ELF de arranque", "ELF di avvio", "ELF de arranque", "启动 ELF", "啟動 ELF"},
+    {"Host filesystem", "Système de fichiers hôte", "Host-Dateisystem", "Sistema de archivos del host", "File system host", "Sistema de ficheiros do anfitrião", "主机文件系统", "主機檔案系統"},
     {"Network and HDD", "Réseau et disque dur", "Netzwerk und Festplatte", "Red y disco duro", "Rete e disco rigido", "Rede e disco rígido", "网络与硬盘", "網路與硬碟"},
     {"Achievement options", "Options des succès", "Erfolgsoptionen", "Opciones de logros", "Opzioni obiettivi", "Opções de conquistas", "成就选项", "成就選項"},
     {"Frame generation", "Génération d'images", "Frame-Generierung", "Generación de fotogramas", "Generazione fotogrammi", "Geração de fotogramas", "帧生成", "幀生成"},

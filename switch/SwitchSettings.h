@@ -66,6 +66,8 @@ inline constexpr char FRAMEGEN_FLOW_KEY[] = "Switch/FrameGenerationFlowScale";
 inline constexpr char FRAMEGEN_PERFORMANCE_KEY[] = "Switch/FrameGenerationPerformance";
 inline constexpr char FRAMEGEN_120HZ_KEY[] = "Switch/FrameGeneration120Hz";
 inline constexpr char PATCHES_KEY[] = "EmuCore/EnablePatches";
+// A game's own only: the ELF booted with its disc inserted (a mod's), handed to the core with the game's path.
+inline constexpr char BOOT_ELF_KEY[] = "Wrapper/BootElf";
 
 inline constexpr char RECOMPILER_SECTION[] = "EmuCore/CPU/Recompiler";
 struct ClampMode { const char *key, *overflow, *extra, *full; };
@@ -476,6 +478,8 @@ inline constexpr Opt S_boot[] = {
   O_FILE("BIOS", "Filenames/BIOS", "", ".bin,.rom,.bios"),
   O_BOOT("Fast boot", "EmuCore/EnableFastBoot", C_bool, "true"),
   O_BOOT("Fast-forward the boot", "EmuCore/EnableFastBootFastForward", C_bool, "false"),
+  O_FILE("Boot ELF", BOOT_ELF_KEY, "", ".elf"),
+  O_BOOT("Host filesystem", "EmuCore/HostFs", C_bool, "false"),
 };
 #define O_ETH_BOOL(l,k,d) O_BOOLG(l,k,d,ETHERNET_KEY,"false")
 #define O_ETH_TEXT(l,k,d) O_TEXTG(l,k,d,ETHERNET_KEY,"false")
