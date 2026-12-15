@@ -257,10 +257,15 @@ if(DEFINED _patches_zip)
 		COMMAND ${CMAKE_COMMAND} -E copy "${_patches_zip}" "${DK3D_ROMFS_RESOURCE_DIR}/patches.zip")
 endif()
 
+# The bundled cheats, made by switch/cheats/build_cheats.py
+set(YADOKARI_CHEATS_ZIP "${CMAKE_SOURCE_DIR}/switch/cheats/cheats.zip")
+list(APPEND YADOKARI_RESOURCE_FILES "${YADOKARI_CHEATS_ZIP}")
+
 add_custom_command(
 	OUTPUT "${YADOKARI_RESOURCE_STAMP}"
 	COMMAND ${CMAKE_COMMAND} -E copy_directory "${YADOKARI_RESOURCE_SRC_DIR}" "${DK3D_ROMFS_RESOURCE_DIR}"
 	${YADOKARI_PATCHES_COPY_COMMAND}
+	COMMAND ${CMAKE_COMMAND} -E copy "${YADOKARI_CHEATS_ZIP}" "${DK3D_ROMFS_RESOURCE_DIR}/cheats.zip"
 	COMMAND ${CMAKE_COMMAND} -E touch "${YADOKARI_RESOURCE_STAMP}"
 	DEPENDS ${YADOKARI_RESOURCE_FILES}
 	COMMENT "Copying resources into ROMFS (romfs:/resources)"

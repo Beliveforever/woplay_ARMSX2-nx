@@ -803,6 +803,48 @@ namespace
 		VMManager::ApplySettings();
 	}
 
+	Row PatchRow(const Patch::PatchInfo& patch, bool cheats)
+	{
+		Row row = ToggleRow(std::string(patch.GetNamePart()), Patch::IsNamedPatchEnabled(patch.name, cheats),
+			[name = patch.name, cheats](bool on) { SetPatchEnabled(name, cheats, on); });
+		row.disabled = Achievements::IsHardcoreModeActive() || (cheats && !EmuConfig.EnableCheats);
+		if (!patch.description.empty())
+			row.detail = patch.description;
+		return row;
+	}
+
+	// Codes named Group\Name get a page per group. The list is sorted, so a group's codes are together.
+	void AddPatchRows(Rows& rows, const std::vector<Patch::PatchInfo>& patches, bool cheats)
+	{
+		for (size_t i = 0; i < patches.size();)
+		{
+			const std::string group(patches[i].GetNameParentPart());
+			if (group.empty())
+			{
+				rows.push_back(PatchRow(patches[i++], cheats));
+				continue;
+			}
+			std::vector<Patch::PatchInfo> codes;
+			size_t enabled = 0;
+			for (; i < patches.size() && patches[i].GetNameParentPart() == group; ++i)
+			{
+				enabled += Patch::IsNamedPatchEnabled(patches[i].name, cheats);
+				codes.push_back(patches[i]);
+			}
+			Row row = Link(group, [group, codes = std::move(codes), cheats]() {
+				PushPage(group, [codes, cheats]() {
+					Rows rows;
+					for (const Patch::PatchInfo& patch : codes)
+						rows.push_back(PatchRow(patch, cheats));
+					return rows;
+				});
+			});
+			if (enabled != 0)
+				row.value = fmt::format("{} on", enabled);
+			rows.push_back(std::move(row));
+		}
+	}
+
 	void OpenPatchList(bool cheats, bool all_revisions = false)
 	{
 		u32 unnamed = 0;
@@ -821,15 +863,7 @@ namespace
 				rows.push_back(Link("Show all revisions", [cheats]() { OpenPatchList(cheats, true); }));
 			if (patches.empty())
 				rows.push_back({.label = "No named codes found", .disabled = true});
-			for (const auto& patch : patches)
-			{
-				Row row = ToggleRow(patch.name, Patch::IsNamedPatchEnabled(patch.name, cheats),
-					[name = patch.name, cheats](bool on) { SetPatchEnabled(name, cheats, on); });
-				row.disabled = Achievements::IsHardcoreModeActive() || (cheats && !EmuConfig.EnableCheats);
-				if (!patch.description.empty())
-					row.detail = patch.description;
-				rows.push_back(std::move(row));
-			}
+			AddPatchRows(rows, patches, cheats);
 			return rows;
 		}, std::move(detail));
 	}

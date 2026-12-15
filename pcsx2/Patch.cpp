@@ -88,6 +88,7 @@ namespace Patch
 	static void LoadPatchLine(PatchGroup* group, const std::string_view line);
 	static u32 LoadPatchesFromString(std::vector<PatchGroup>* patch_list, const std::string& patch_file);
 	static bool OpenPatchesZip();
+	static bool OpenCheatsZip();
 	static std::string GetPnachTemplate(
 		const std::string_view serial, u32 crc, bool include_serial, bool add_wildcard, bool all_crcs);
 	static std::vector<std::string> FindPatchFilesOnDisk(
@@ -121,6 +122,7 @@ namespace Patch
 	static constexpr std::string_view WS_PATCH_NAME = "Widescreen 16:9";
 	static constexpr std::string_view NI_PATCH_NAME = "No-Interlacing";
 	static constexpr std::string_view PATCHES_ZIP_NAME = "patches.zip";
+	static constexpr std::string_view CHEATS_ZIP_NAME = "cheats.zip";
 
 	const char* PATCHES_CONFIG_SECTION = "Patches";
 	const char* CHEATS_CONFIG_SECTION = "Cheats";
@@ -128,6 +130,7 @@ namespace Patch
 	const char* PATCH_DISABLE_CONFIG_KEY = "Disable";
 
 	static zip_t* s_patches_zip;
+	static zip_t* s_cheats_zip;
 	static std::vector<PatchGroup> s_gamedb_patches;
 	static std::vector<PatchGroup> s_game_patches;
 	static std::vector<PatchGroup> s_cheat_patches;
@@ -345,6 +348,25 @@ bool Patch::OpenPatchesZip()
 	return true;
 }
 
+// The bundled cheats are optional: a build without them has nothing to warn about.
+bool Patch::OpenCheatsZip()
+{
+	if (s_cheats_zip)
+		return true;
+
+	const std::string filename = Path::Combine(EmuFolders::Resources, CHEATS_ZIP_NAME);
+
+	zip_error ze = {};
+	zip_source_t* zs = zip_source_file_create(filename.c_str(), 0, 0, &ze);
+	if (zs && !(s_cheats_zip = zip_open_from_source(zs, ZIP_RDONLY, &ze)))
+		zip_source_free(zs);
+	if (!s_cheats_zip)
+		return false;
+
+	std::atexit([]() { zip_close(s_cheats_zip); });
+	return true;
+}
+
 std::string Patch::GetPnachTemplate(const std::string_view serial, u32 crc, bool include_serial, bool add_wildcard, bool all_crcs)
 {
 	pxAssert(!all_crcs || (include_serial && add_wildcard));
@@ -450,16 +472,27 @@ void Patch::EnumeratePnachFiles(const std::string_view serial, u32 crc, bool che
 	// hid the bundled group while the disk name existed), and DELETING a pnach silently promoted
 	// the identically-named bundled group in its place — so a patch the user had removed carried
 	// on applying, with nothing left on disk to explain why.
-	if (cheats || unlabeled_patch_found || !disk_patch_files.empty() || !OpenPatchesZip())
+	//
+	// Cheats are all off until chosen, so the bundled ones are listed after the user's own files
+	// (which win when a name is in both), and only for the exact revision they were made for.
+	if (cheats)
+	{
+		if ((!for_ui && Achievements::IsHardcoreModeActive()) || !OpenCheatsZip())
+			return;
+	}
+	else if (unlabeled_patch_found || !disk_patch_files.empty() || !OpenPatchesZip())
+	{
 		return;
+	}
+	zip_t* const zip = cheats ? s_cheats_zip : s_patches_zip;
 
 	// Prefer filename with serial.
 	std::string zip_filename = GetPnachTemplate(serial, crc, true, false, false);
-	std::optional<std::string> pnach_data(ReadFileInZipToString(s_patches_zip, zip_filename.c_str()));
+	std::optional<std::string> pnach_data(ReadFileInZipToString(zip, zip_filename.c_str()));
 	if (!pnach_data.has_value())
 	{
 		zip_filename = GetPnachTemplate(serial, crc, false, false, false);
-		pnach_data = ReadFileInZipToString(s_patches_zip, zip_filename.c_str());
+		pnach_data = ReadFileInZipToString(zip, zip_filename.c_str());
 	}
 	if (pnach_data.has_value())
 		f(std::move(zip_filename), std::move(pnach_data.value()));
