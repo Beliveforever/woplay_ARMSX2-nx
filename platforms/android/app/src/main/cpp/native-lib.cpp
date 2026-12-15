@@ -13,8 +13,6 @@
 #include "pcsx2/GS.h"
 #include "pcsx2/Counters.h"
 #include "pcsx2/Elfheader.h" // ElfObject, for the boot-ELF disc pairing
-#include "pcsx2/IopThread/IopThreadMode.h"
-#include "pcsx2/IopThread/IopThreadVm.h"
 #include "pcsx2/IopThread/OwnerAsserts.h"
 #include "pcsx2/VMManager.h"
 #include "pcsx2/AutoTune/AutoTuneApplier.h" // per-game auto-tune record: read, reset, write back
@@ -54,6 +52,7 @@
 #include "USB/USB.h"
 #include "USB/deviceproxy.h"
 #include "USB/usb-mic/audiodev-oboe.h" // Android microphone capture (Audio settings, Microphone)
+#include "USB/usb-eyetoy/cam-android.h" // Android EyeToy camera (Controls, USB Devices)
 #include "DEV9/ACJV.h"
 #include "DEV9/ACSRAM.h"
 #include "common/ARCADE.h"
@@ -203,6 +202,7 @@ static jmethodID  s_onPadRumble_mid  = nullptr;
 static jmethodID  s_playSound_mid    = nullptr;
 static jmethodID  s_onAutoTuneCommitted_mid = nullptr;
 static jmethodID  s_onAutoTuneDisplayScale_mid = nullptr;
+static jmethodID  s_onEyeToyCameraWanted_mid = nullptr;
 // NativeApp's file helpers, which the native file system layer calls from any thread.
 static jmethodID  s_openContentUri_mid = nullptr;
 static jmethodID  s_createDirectoryPath_mid = nullptr;
@@ -432,6 +432,7 @@ static void AndroidOnAutoTuneCommitted(const char* section, const char* key, std
 static int AndroidDisplayScalerGet();
 static int AndroidDisplayScalerBaseShortSide();
 static void AndroidDisplayScalerSet(int value);
+static void AndroidEyeToyCameraWanted();
 static const AutoTune::DisplayScaler s_android_display_scaler = {
     &AndroidDisplayScalerGet, &AndroidDisplayScalerBaseShortSide, &AndroidDisplayScalerSet};
 
@@ -457,6 +458,7 @@ Java_kr_co_iefriends_pcsx2_NativeApp_initialize(JNIEnv *env, jclass clazz,
         s_onAutoTuneCommitted_mid = env->GetStaticMethodID(s_NativeApp_class, "onAutoTuneCommitted",
             "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
         s_onAutoTuneDisplayScale_mid = env->GetStaticMethodID(s_NativeApp_class, "onAutoTuneDisplayScale", "(I)V");
+        s_onEyeToyCameraWanted_mid = env->GetStaticMethodID(s_NativeApp_class, "onEyeToyCameraWanted", "()V");
 
         const auto bind_file_helper = [env](const char* name, const char* sig) {
             jmethodID mid = env->GetStaticMethodID(s_NativeApp_class, name, sig);
@@ -488,6 +490,7 @@ Java_kr_co_iefriends_pcsx2_NativeApp_initialize(JNIEnv *env, jclass clazz,
     g_android_before_game_settings_load = &AndroidWriteStagedGameIni;
     AutoTune::g_on_committed = &AndroidOnAutoTuneCommitted;
     AutoTune::g_display_scaler = &s_android_display_scaler;
+    usb_eyetoy::android_api::SetAccessWantedCallback(&AndroidEyeToyCameraWanted);
     EmuFolders::AppRoot = _szPath;
     EmuFolders::DataRoot = _szPath;
     EmuFolders::SetResourcesDirectory();
@@ -560,7 +563,6 @@ Java_kr_co_iefriends_pcsx2_NativeApp_initialize(JNIEnv *env, jclass clazz,
         // runVMThread below. Don't pre-force it here — that just confuses the
         // overlay's saved-state display.
         si.SetIntValue("EmuCore/GS", "VsyncEnable", false);
-        si.SetBoolValue("EmuCore", "EnableThreadPinning", true);
         si.SetBoolValue("EmuCore/CPU/Recompiler", "EnableFastmem", true);
 
         // ensure all input sources are disabled, we're not using them
@@ -693,6 +695,16 @@ Java_kr_co_iefriends_pcsx2_NativeApp_getAchievementsHashForPath(JNIEnv* env, jcl
         return env->NewStringUTF("");
     const std::string hash = Achievements::GetGameHashForImage(path);
     return env->NewStringUTF(hash.c_str());
+}
+
+// A library game's achievement sets, its bonus sets among them, without booting it: the request a
+// game makes as it loads, which only reads. Waits on the network; callers are off the UI thread.
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_kr_co_iefriends_pcsx2_NativeApp_getAchievementSetsForHash(JNIEnv* env, jclass, jstring p_hash) {
+    const std::string hash = GetJavaString(env, p_hash);
+    const std::string json = Achievements::GetGameSetsJSONForHash(hash);
+    return env->NewStringUTF(json.c_str());
 }
 
 extern "C"
@@ -2875,6 +2887,98 @@ Java_kr_co_iefriends_pcsx2_NativeApp_usbSetDeviceSubtype(JNIEnv* env, jclass, ji
     ApplyUsbPortsToRunningVM();
 }
 
+// The device's cameras, for the EyeToy's camera picker (EyeToyCamera.kt): one "<camera id>\t<facing>" per
+// line, the facing numbered as camera2 numbers it (0 front, 1 back, 2 external).
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_kr_co_iefriends_pcsx2_NativeApp_eyeToyCameras(JNIEnv* env, jclass) {
+    std::string out;
+    for (const usb_eyetoy::android_api::CameraInfo& camera : usb_eyetoy::android_api::ListCameras())
+    {
+        out += camera.id;
+        out.push_back('\t');
+        out += std::to_string(camera.facing);
+        out.push_back('\n');
+    }
+    return env->NewStringUTF(out.c_str());
+}
+
+// The camera the EyeToy on [port] sees through: its camera2 id, empty for the default.
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_kr_co_iefriends_pcsx2_NativeApp_usbEyeToyCamera(JNIEnv* env, jclass, jint port) {
+    std::string id;
+    if (port >= 0 && port <= 1)
+    {
+        auto lock = Host::GetSettingsLock();
+        if (SettingsInterface* si = Host::Internal::GetBaseSettingsLayer())
+            id = USB::GetConfigString(*si, static_cast<u32>(port), "webcam", "device_name");
+    }
+    return env->NewStringUTF(id.c_str());
+}
+
+// Stores the camera for the EyeToy on [port]. An EyeToy in a running game switches to it at once
+// (EyeToyWebCamDevice::UpdateSettings).
+extern "C"
+JNIEXPORT void JNICALL
+Java_kr_co_iefriends_pcsx2_NativeApp_usbSetEyeToyCamera(JNIEnv* env, jclass, jint port, jstring j_id) {
+    if (port < 0 || port > 1)
+        return;
+    const std::string id = GetJavaString(env, j_id);
+    {
+        auto lock = Host::GetSettingsLock();
+        SettingsInterface* si = Host::Internal::GetBaseSettingsLayer();
+        if (!si)
+            return;
+        si->SetStringValue(USB::GetConfigSection(port).c_str(), USB::GetConfigSubKey("webcam", "device_name").c_str(),
+            id.c_str());
+        si->Save();
+    }
+    Host::RunOnCPUThread([]() {
+        if (!VMManager::HasValidVM())
+            return;
+        // No port changes device, so each device only reads its settings again.
+        const Pcsx2Config old_config(EmuConfig);
+        USB::CheckForConfigChanges(old_config);
+    });
+}
+
+// The screen's turn from the device's natural orientation in degrees, which a built-in camera's
+// picture is turned back by (EmulationSurface).
+extern "C"
+JNIEXPORT void JNICALL
+Java_kr_co_iefriends_pcsx2_NativeApp_setCameraDisplayRotation(JNIEnv*, jclass, jint degrees) {
+    usb_eyetoy::android_api::SetDisplayRotation(degrees);
+}
+
+// A game started the EyeToy and the app does not hold the camera permission, so it asks for it
+// (EyeToyCamera.wanted). Called from the camera's own thread.
+static void AndroidEyeToyCameraWanted()
+{
+    if (!s_jvm || !s_NativeApp_class || !s_onEyeToyCameraWanted_mid)
+        return;
+
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    const int status = s_jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (status == JNI_EDETACHED) {
+        if (s_jvm->AttachCurrentThread(&env, nullptr) != JNI_OK)
+            return;
+        attached = true;
+    } else if (status != JNI_OK) {
+        return;
+    }
+
+    env->CallStaticVoidMethod(s_NativeApp_class, s_onEyeToyCameraWanted_mid);
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+    }
+
+    if (attached)
+        s_jvm->DetachCurrentThread();
+}
+
 // The phone's microphones, for the one picked in Audio settings: one "<Android device id>\t<name>" per
 // line, where the name is what the settings store (MicDevices.kt). Android lists input devices to Java
 // only, and a device gets a new id each time it is plugged in, so the app sends the list again before
@@ -3612,26 +3716,6 @@ Java_kr_co_iefriends_pcsx2_NativeApp_setAutoRendererGpuStrings(
     // Not logged here — this runs before the log file is open. GetPreferredRenderer prints the
     // verdict and the strings behind it when the GS actually resolves Auto.
     g_gs_android_prefer_vk = GSUtil::AndroidAutoPrefersVulkan(vendor_str, renderer_str, version_str);
-}
-
-// Affinity Control Mode (VMManager.cpp). 0 = Disabled/scheduler-decides, 1-6 = explicit
-// EE/VU/GS priority orders, 7 = Performance Cores (the default). Out-of-range values fall back
-// to 0 rather than the default: a bad value means a bug upstream, so do the least. Read by SetEmuThreadAffinities when the VM
-// boots, so the app sets it before runVMThread; changing it takes effect on the next boot.
-extern int g_android_affinity_mode;
-extern "C"
-JNIEXPORT void JNICALL
-Java_kr_co_iefriends_pcsx2_NativeApp_setAffinityMode(JNIEnv*, jclass, jint mode) {
-    g_android_affinity_mode = (mode < 0 || mode > 7) ? 0 : static_cast<int>(mode);
-}
-
-// The IOP thread setting's default for this device (IopThread::DefaultOnForHost): on where the performance tier is two or
-// three cores and the core would run the thread, off elsewhere. The app asks it for a new install and for the one-time
-// move of an existing one, so the rule is the core's and not a copy in Kotlin. Needs no VM.
-extern "C"
-JNIEXPORT jboolean JNICALL
-Java_kr_co_iefriends_pcsx2_NativeApp_iopThreadDefaultOn(JNIEnv*, jclass, jboolean mtvu) {
-    return IopThread::DefaultOnForHost(IopThread::CurrentHostInfo(), mtvu == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C"
@@ -4474,6 +4558,12 @@ Java_kr_co_iefriends_pcsx2_NativeApp_lsfgDllChanged(JNIEnv *env, jclass clazz) {
     // lsfgAvailability() stays a pure query, and EndPresent, which asks once per frame, keeps
     // answering from the cache instead of re-reading the DLL inside the present path.
     GSLsfg::InvalidateDllVerdict();
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_kr_co_iefriends_pcsx2_NativeApp_lsfgRetry(JNIEnv *env, jclass clazz) {
+    GSLsfg::ForgetDeviceLost();
 }
 
 extern "C"

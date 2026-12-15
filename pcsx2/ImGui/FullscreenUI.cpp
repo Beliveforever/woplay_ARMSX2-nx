@@ -440,7 +440,7 @@ void FullscreenUI::CheckForConfigChanges(const Pcsx2Config& old_config)
 				ReturnToPreviousWindow();
 			}
 		});
-		MTGS::WaitGS(false, false, false);
+		MTGS::WaitGS(false);
 	}
 
 	if (old_config.FullpathToBios() != EmuConfig.FullpathToBios())

@@ -65,8 +65,10 @@ add_pcsx2_test(recompiler_tests
 	ee_rec_cop0_tests.cpp
 	ee_event_gate_tests.cpp
 	ee_event_test_quiet_path_tests.cpp
+	ee_int_exit_request_tests.cpp
 	mtvu_savestate_load_tests.cpp
 	vif_console_tests.cpp
+	dma_console_tests.cpp
 	vif_row_tests.cpp
 	mtvu_notify_tests.cpp
 	mtvu_ring_tests.cpp
@@ -109,6 +111,7 @@ add_pcsx2_test(recompiler_tests
 	ee_rec_traps_tests.cpp
 	ee_rec_unaligned_store_tests.cpp
 	ee_timer_count_read_race_tests.cpp
+	rcnt_vsync_rate_tests.cpp
 	vtlb_get_guest_address_tests.cpp
 	vif_unpack_dynarec_tests.cpp
 	vif_unpack_sweep_tests.cpp

@@ -9,6 +9,7 @@
 #include "GS/GSVertexKick.h"
 #include "GS/GSVertexKickKernel.h"
 #include "GS/GSBackQueue.h"
+#include "Placement/WaitPolicy.h"
 #include "GS/GSDrawingContext.h"
 #include "GS/GSDrawingEnvironment.h"
 #include "GS/Renderers/Common/GSVertex.h"
@@ -940,6 +941,9 @@ public:
 	// records and push them to the back thread. Everywhere else they skip the
 	// record round-trip and call the executor tails against live state.
 	bool m_back_records = false;
+	// Front parser object only: whether the last draw it flushed was a line (GSFrontState::CoverageAlphaRefusedLive).
+	// True until the first flush, so nothing is assumed about draws the back ran before the front existed.
+	bool m_last_flush_line = true;
 
 	// GV7-1d-ii: the front<->back channel (record ring + wake semaphore + pool
 	// arenas/free rings, GSBackQueue.h). The back renderer object owns it; the
@@ -1022,10 +1026,11 @@ public:
 				m_chan->sema.NotifyOfWork();
 				break;
 			}
-			// Ring full: sleep until the back has retired a batch.
+			// Ring full: wait until the back has retired a batch, as the GS back group waits.
+			Placement::SpinIn group(Placement::WaitGroup::GSBack);
 			m_chan->space.Wait([this]() {
 				return GSBackQueue::RecordRing::Capacity() - m_chan->ring.Size() >= GSBackQueue::Channel::kRingRefill;
-			});
+			}, Placement::WaitSpins(Placement::WaitGroup::GSBack));
 		}
 	}
 
@@ -1168,8 +1173,9 @@ public:
 
 	// Kick-time coverage-alpha query. Mixed live/stale semantics (see the
 	// implementation); needs last-flushed-draw state that only exists after
-	// that draw EXECUTED, so it drains the back queue — memoized per
-	// (draw epoch, live ALPHA) so at most one drain per AA1 draw.
+	// that draw EXECUTED, so it drains the back queue, unless this object's
+	// own registers refuse first — memoized per (draw epoch, live ALPHA) so
+	// at most one drain per AA1 draw.
 	bool IsCoverageAlphaSupported() override;
 
 	// The back object's grid: this object culls the primitives the back will draw.
@@ -1185,6 +1191,9 @@ public:
 
 private:
 	GSState* m_back;
+
+	bool CoverageAlphaRefusedLive() const;
+	bool CoverageAlphaAfterDrain();
 
 	// IsCoverageAlphaSupported memo (see above).
 	u64 m_cov_epoch = ~0ULL;

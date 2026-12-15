@@ -124,7 +124,17 @@ set(pcsx2Sources
 	Patch.cpp
 	Pcsx2Config.cpp
 	PerformanceMetrics.cpp
+	Placement/HostView.cpp
+	Placement/ThreadObserver.cpp
 	PerGameOverrides.cpp
+	Placement/Placement.cpp
+	Placement/PlacementApplier.cpp
+	Placement/PlacementRuntime.cpp
+	Placement/PlacementStore.cpp
+	Placement/PlacementController.cpp
+	Placement/PlacementDemand.cpp
+	Placement/PlacementScore.cpp
+	Placement/WaitPolicy.cpp
 	PrecompiledHeader.cpp
 	R3000A.cpp
 	R3000AInterpreter.cpp
@@ -236,7 +246,17 @@ set(pcsx2Headers
 	no-jit-improvements.h
 	Patch.h
 	PerformanceMetrics.h
+	Placement/HostView.h
+	Placement/ThreadObserver.h
 	PerGameOverrides.h
+	Placement/Placement.h
+	Placement/PlacementApplier.h
+	Placement/PlacementRuntime.h
+	Placement/PlacementStore.h
+	Placement/PlacementController.h
+	Placement/PlacementDemand.h
+	Placement/PlacementScore.h
+	Placement/WaitPolicy.h
 	PrecompiledHeader.h
 	R3000A.h
 	R5900.h
@@ -1069,6 +1089,17 @@ elseif(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "tvOS")
 	list(APPEND pcsx2USBHeaders
 		USB/usb-eyetoy/cam-macos.h
 	)
+elseif(ANDROID AND NOT ENABLE_LIBRETRO)
+	# The app's EyeToy sees through the device's camera (the NDK's camera2). The libretro
+	# core keeps the no-op backend: the frontend owns the camera there.
+	list(APPEND pcsx2USBSources
+		USB/usb-eyetoy/cam-android.cpp
+	)
+	list(APPEND pcsx2USBHeaders
+		USB/usb-eyetoy/cam-android.h
+		USB/usb-eyetoy/cam-android-util.h
+	)
+	target_link_libraries(PCSX2_FLAGS INTERFACE camera2ndk mediandk)
 else()
 	list(APPEND pcsx2USBSources
 		USB/usb-eyetoy/cam-noop.cpp
@@ -2095,8 +2126,16 @@ set_source_files_properties(PrecompiledHeader.cpp PROPERTIES HEADER_FILE_ONLY TR
 # FPU.cpp has no fusion sites left: its COP1 arithmetic no longer runs through
 # host floats (eeMulAccumulate and friends). It stays on the list to keep that
 # true.
+#
+# The recompilers call the float model in these two files mid-block and spill
+# only the vector registers each function is declared to reach
+# (EeFpuModelCall-arm64.h), none at all for the multiply. clang 22's SLP
+# vectoriser turns the integer code of eeMulArray into q0-q5 and overwrites the
+# caller's live floats. -mno-implicit-float keeps vector registers out of code
+# that does not ask for them. It is an attribute on each function, so it holds
+# in the LTO link, where -fno-slp-vectorize is forgotten.
 if(NOT MSVC)
-	set_source_files_properties(VUops.cpp FPU.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+	set_source_files_properties(VUops.cpp FPU.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-mno-implicit-float")
 endif()
 
 # The RAISR upscaler's scalar and NEON paths must round identically, so the only fused

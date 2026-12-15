@@ -10,6 +10,8 @@
 #include "GS/GSUtil.h"
 #include "GS/GSVertexKick.h"
 #include "PerformanceMetrics.h"
+#include "Placement/ThreadObserver.h"
+#include "Placement/WaitPolicy.h"
 #include "VMManager.h"
 
 #include "common/Console.h"
@@ -391,33 +393,21 @@ bool GSFrontState::IsCoverageAlphaSupported()
 	// Draining first makes the read exact AND deterministic: post-drain back
 	// state is a pure function of the record stream, not of thread timing.
 	// The inputs only change per flushed draw (s_n) or on a live ALPHA write,
-	// so the memo bounds this to at most one drain per AA1 draw.
+	// so the memo bounds this to at most one drain per AA1 draw. The clauses
+	// this object decides from its own registers refuse first
+	// (CoverageAlphaRefusedLive), and only the case they leave drains.
 	if (!PRIM->AA1)
 		return false;
 
 	const u64 alpha = m_context->ALPHA.U64;
 	if (s_n != m_cov_epoch || alpha != m_cov_alpha)
 	{
-		DrainBackQueue();
 		m_cov_epoch = s_n;
 		m_cov_alpha = alpha;
-
-		if (!(m_back->m_vt.m_primclass == GS_LINE_CLASS || m_back->m_vt.m_primclass == GS_TRIANGLE_CLASS))
-			m_cov_answer = false; // IsCoverageAlpha(), with the last draw's primclass
-		else if (GSGetCurrentRenderer() == GSRendererType::Null)
+		if (CoverageAlphaRefusedLive())
 			m_cov_answer = false;
-		else if (!GSIsHardwareRenderer())
-			m_cov_answer = true; // SW: IsCoverageAlpha() alone
 		else
-		{
-			// The HW answer is two roads: the vertex-shader expansion, and -- for lines only --
-			// the coverage the pixel runs carry on their own vertex alpha. AA1LineCoverageFromPixelRuns()
-			// reads the primclass off the back object for the same reason everything else here
-			// does: it is the last executed draw's class, which is what a single object would see.
-			const bool pixel_runs = m_back->AA1LineCoverageFromPixelRunsLive(PRIM->TME, m_context->TEX0.TCC);
-			m_cov_answer = m_back->IsRTWrittenLive(m_context->ALPHA) &&
-						   (g_gs_device->Features().aa1 || pixel_runs);
-		}
+			m_cov_answer = CoverageAlphaAfterDrain();
 	}
 
 	return m_cov_answer;
@@ -429,6 +419,43 @@ u64 GSFrontState::AdvancePastQueuedVsync()
 	if (m_scanmask_used)
 		m_scanmask_used--;
 	return ++s_n;
+}
+
+// The clauses of the answer this object decides from its own registers, without the back. Asked only on a memo miss,
+// so every answer the memo gave before still comes from the memo. Null answers false. With the device's AA1 expansion
+// off, the hardware answer is the pixel-run road (AA1LineCoverageFromPixelRunsLive): the last executed draw is a line,
+// no texture with TCC, safe features on. Without the burst memo the last executed draw's class is the class of the
+// last draw this object flushed (FlushPrim records it where s_n advances; DrawRecordTail's GSVertexTrace::Update sets
+// it for every record), or a sprite (ReplaceVerticesWithSprite). A burst-memo skip sets it from the draw the memo
+// recorded instead, so wherever the memo can run (the CPU sprite-render road) this object drains.
+// m_last_flush_line starts true, so the first question after the front is built drains.
+bool GSFrontState::CoverageAlphaRefusedLive() const
+{
+	if (GSGetCurrentRenderer() == GSRendererType::Null)
+		return true;
+	if (!GSIsHardwareRenderer() || g_gs_device->Features().aa1)
+		return false;
+	if (GSConfig.UserHacks_DisableSafeFeatures || (PRIM->TME && m_context->TEX0.TCC))
+		return true;
+	return !m_last_flush_line && GSConfig.UserHacks_CPUSpriteRenderBW == 0;
+}
+
+bool GSFrontState::CoverageAlphaAfterDrain()
+{
+	DrainBackQueue();
+	if (!(m_back->m_vt.m_primclass == GS_LINE_CLASS || m_back->m_vt.m_primclass == GS_TRIANGLE_CLASS))
+		return false; // IsCoverageAlpha(), with the last draw's primclass
+	if (GSGetCurrentRenderer() == GSRendererType::Null)
+		return false;
+	if (!GSIsHardwareRenderer())
+		return true; // SW: IsCoverageAlpha() alone
+
+	// The HW answer is two roads: the vertex-shader expansion, and -- for lines only --
+	// the coverage the pixel runs carry on their own vertex alpha. AA1LineCoverageFromPixelRuns()
+	// reads the primclass off the back object for the same reason everything else here
+	// does: it is the last executed draw's class, which is what a single object would see.
+	const bool pixel_runs = m_back->AA1LineCoverageFromPixelRunsLive(PRIM->TME, m_context->TEX0.TCC);
+	return m_back->IsRTWrittenLive(m_context->ALPHA) && (g_gs_device->Features().aa1 || pixel_runs);
 }
 
 void GSFrontState::MirrorPostVsyncState()
@@ -794,9 +821,10 @@ GSBackQueue::DrawNode* GSState::AcquireDrawNode()
 		if (m_chan->draw_arena.size() < GSBackQueue::Channel::kMaxDrawNodes)
 			break;
 
+		Placement::SpinIn group(Placement::WaitGroup::GSBack); // a full queue is rare: tagged either way
 		m_chan->space.Wait([this]() {
 			return m_chan->draw_free.Size() >= GSBackQueue::Channel::kDrawRefill;
-		});
+		}, Placement::WaitSpins(Placement::WaitGroup::GSBack));
 	}
 
 	// Fresh node, arrays sized like the buffer they're about to replace
@@ -847,9 +875,10 @@ GSBackQueue::PayloadNode* GSState::AcquirePayloadNode()
 		if (m_chan->payload_arena.size() < GSBackQueue::Channel::kMaxPayloadNodes)
 			break;
 
+		Placement::SpinIn group(Placement::WaitGroup::GSBack); // a full queue is rare: tagged either way
 		m_chan->space.Wait([this]() {
 			return m_chan->payload_free.Size() >= GSBackQueue::Channel::kPayloadRefill;
-		});
+		}, Placement::WaitSpins(Placement::WaitGroup::GSBack));
 	}
 
 	GSBackQueue::PayloadNode* node = new GSBackQueue::PayloadNode{
@@ -955,18 +984,19 @@ void GSState::BackThreadLoop()
 	// (an emulation thread: back to the normal priority a new std::thread does not get on the Switch)
 	Horizon::ReserveCore3ForCallingThread();
 #endif
+	ThreadObserver::ScopedThread observed(ThreadObserver::Role::GSBack);
 
 	Threading::ThreadHandle handle(Threading::ThreadHandle::GetForCallingThread());
 
-	// VMManager places this thread next to the MTGS thread (see SetEmuThreadAffinities). The
-	// registration applies that placement now, including replacing the MTGS thread's mask this
-	// thread inherited, which may be a single core and would re-serialize the split.
-	const u64 placed = VMManager::Internal::RegisterGSBackThread(&handle);
+	// Registering above gave the thread its mask from the plan, replacing the MTGS thread's it inherited, and made the
+	// placement plan again with the split on.
+#ifdef __SWITCH__
+	// The plan places nothing on Horizon: VMManager places this thread next to the MTGS thread
+	// (SetEmuThreadAffinities), and with BackThreadUseCore3 moves the MTGS thread to the spare core.
+	VMManager::Internal::RegisterGSBackThread(&handle);
+#endif
 #if defined(__linux__)
-	Console.WriteLn("GS: back thread starts on CPU mask 0x%llx (0 = any; re-placed when thread affinities are applied); first ran on CPU %d.",
-		static_cast<unsigned long long>(placed), sched_getcpu());
-#else
-	Console.WriteLn("GS: back thread starts on CPU mask 0x%llx (0 = any; re-placed when thread affinities are applied).", static_cast<unsigned long long>(placed));
+	Console.WriteLn("GS: back thread first ran on CPU %d.", sched_getcpu());
 #endif
 #ifdef __SWITCH__
 	Console.WriteLn("GS: back thread mask 0x%llx, front thread mask 0x%llx (core 3 front %s).",
@@ -982,7 +1012,14 @@ void GSState::BackThreadLoop()
 
 	for (;;)
 	{
-		m_chan->sema.WaitForWorkWithSpin();
+		if (Placement::WaitSpins(Placement::WaitGroup::GSBack))
+		{
+			Placement::SpinIn group(Placement::WaitGroup::GSBack);
+			if (m_chan->sema.WaitForWorkWithSpin())
+				Placement::NoteCaught(Placement::WaitGroup::GSBack);
+		}
+		else
+			Placement::NoteOversleep(Placement::WaitGroup::GSBack, m_chan->sema.WaitForWork());
 
 		if (m_back_thread_exit.load(std::memory_order_acquire))
 			break;
@@ -996,8 +1033,10 @@ void GSState::BackThreadLoop()
 		m_chan->space.NotifyIdle();
 	}
 
+#ifdef __SWITCH__
 	// Before the thread exits, so a placement change never targets a dead thread id.
 	VMManager::Internal::RegisterGSBackThread(nullptr);
+#endif
 }
 
 void GSState::ExecRecordSlot(const GSBackQueue::RecordSlot& slot)
@@ -4194,6 +4233,8 @@ void GSState::FlushPrim()
 
 	if (m_back_records)
 	{
+		m_last_flush_line = GSUtil::GetPrimClass(PRIM->PRIM) == GS_LINE_CLASS;
+
 		// Hand the live buffers to a pool node: snapshot the buffer structs into
 		// the node, then exchange heap arrays — the node keeps the draw's data
 		// for the consumer, the parse slot takes the node's recycled arrays as

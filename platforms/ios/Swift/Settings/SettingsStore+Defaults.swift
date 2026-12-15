@@ -8,8 +8,8 @@ extension SettingsStore {
     func resetAudioDefaults() {
         emulatorVolumePercent = Self.defaultEmulatorVolumePercent
         audioTimeStretch = true
-        audioBufferMs = 50
-        audioOutputLatencyMs = 20
+        audioBufferMs = Self.optimalFramePacing.audioBufferMs
+        audioOutputLatencyMs = Self.optimalFramePacing.audioOutputLatencyMs
         audioFastForwardVolume = 100
         audioSwapChannels = false
     }
@@ -17,10 +17,6 @@ extension SettingsStore {
     /// Reset emulator settings to ARMSX2 iOS defaults
     func resetEmulatorDefaults() {
         eeCoreType = 2          // ARM64 JIT
-        // Core uses EnableEE (not CoreType) to select interpreter vs recompiler.
-        // Restore EnableEE=true so the core actually uses the recompiler again,
-        // undoing any prior applyFullInterpreterPreset() that forced the interpreter.
-        ARMSX2Bridge.setINIBool("EmuCore/CPU/Recompiler", key: "EnableEE", value: true)
         iopRecompiler = true
         vu0Recompiler = true
         vu1Recompiler = true
@@ -66,7 +62,7 @@ extension SettingsStore {
         fastCDVD = false
         eeCycleRate = 0
         vu1Instant = true
-        mtvu = true
+        vu1ThreadChoice = 0     // Auto
         waitLoop = true
         intcStat = true
         eeCycleSkip = 0
@@ -89,29 +85,20 @@ extension SettingsStore {
     /// Keep EE/IOP/VU0 fast while isolating suspected VU1 JIT regressions.
     func applyVU1CompatibilityPreset() {
         eeCoreType = 2
-        // Core uses EnableEE (not CoreType) to select interpreter vs recompiler.
-        // Restore EnableEE=true so the core actually uses the EE recompiler again,
-        // undoing any prior applyFullInterpreterPreset() that forced the interpreter.
-        ARMSX2Bridge.setINIBool("EmuCore/CPU/Recompiler", key: "EnableEE", value: true)
         iopRecompiler = true
         vu0Recompiler = true
         vu1Recompiler = false
         vu1Instant = false
-        mtvu = false
         fastmem = false
     }
 
     /// Slow diagnostic preset for crash isolation when dynarec state is suspect.
     func applyFullInterpreterPreset() {
         eeCoreType = 1
-        // Core uses EnableEE (not CoreType) to select interpreter vs recompiler.
-        // Must write EnableEE=false to actually force the EE interpreter.
-        ARMSX2Bridge.setINIBool("EmuCore/CPU/Recompiler", key: "EnableEE", value: false)
         iopRecompiler = false
         vu0Recompiler = false
         vu1Recompiler = false
         vu1Instant = false
-        mtvu = false
         fastmem = false
     }
 
@@ -123,7 +110,7 @@ extension SettingsStore {
         renderer = 17           // Metal
         upscaleMultiplier = 1.0 // Native PS2
         textureFiltering = 2    // Bilinear (PS2)
-        backThreadMode = 0            // Disabled
+        gsSplitChoice = 0       // Auto
         hardwareMipmapping = true
         fxaa = false
         casMode = 0             // Disabled
@@ -146,6 +133,7 @@ extension SettingsStore {
         skipDrawEnd = 0
         // GS hardware fixes
         hwAccurateAlphaTest = false
+        hwAA1 = false
         textureInsideRt = 0
         limit24BitDepth = 0
         nativeScaling = 0
@@ -158,6 +146,7 @@ extension SettingsStore {
         hardwareDownloadMode = 0
         tvShader = 0
         upscaler = 0
+        metalFXQuality = 1
         // Defaults hand the hacks back to the game database, so the claim goes with them.
         for option in Self.gsBoolHackOptions {
             setGSBoolHack(option.key, false)
@@ -198,10 +187,7 @@ extension SettingsStore {
         appearance.backgroundEnabledInSettings = true
 
         appearance.clearLiquidGlassUI = true
-        appearance.clearLiquidGlassUISubSettings = true
-        appearance.clearLiquidGlassUIQuickMenu = false
-        appearance.clearLiquidGlassUIPerGameSettingsLibrary = false
-        appearance.clearLiquidGlassUIPerGameSettingsEmulation = false
+        appearance.darkSettingsRows = false
         appearance.gameCardZoomAnimationEnabled = true
         appearance.favoriteGlowingEffectEnabled = false
         appearance.gameMenuCoverColoursEnabled = true

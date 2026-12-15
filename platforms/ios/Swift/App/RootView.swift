@@ -262,7 +262,7 @@ struct RootView: View {
         .background {
             RootAlertWindow(content: rootControllerAlert)
         }
-        .environment(\.locale, settings.appLanguage == .system ? .autoupdatingCurrent : Locale(identifier: settings.appLanguage.bcp47Code))
+        .environment(\.locale, settings.numberLocale)
         .environment(\.layoutDirection, settings.localizedLayoutDirection)
         .environment(\.clearLiquidGlassUIEnabled, settings.appearance.clearLiquidGlassUI)
         .environment(\.menuControllerInputRouter, menuControllerInput)
@@ -496,7 +496,7 @@ struct RootView: View {
         switch kind {
         case .fileImport: settings.localized("File Import")
         case .bios: settings.localized(session.bootDisclaimerTitle)
-        case .restartVM: settings.localized("Restart VM?")
+        case .restartVM: settings.localized("Restart game?")
         case .jitInitial, .jitFinal:
             "⚠️ \(settings.localized("JIT Access Not Detected"))"
         case .navigationMode(.controller):

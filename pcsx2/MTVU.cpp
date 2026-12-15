@@ -5,11 +5,15 @@
 #include "EECycleRateSampler.h"
 #include "Gif_Unit.h"
 #include "MTVU.h"
-#include "PerformanceMetrics.h"
+#include "Placement/ThreadObserver.h"
+#include "Placement/WaitPolicy.h"
 #include "VMManager.h"
 #include "Vif_Dma.h"
 #include "Vif_Dynarec.h"
 
+#include "common/SpinTime.h"
+
+#include <optional>
 #include <thread>
 
 VU_Thread vu1Thread;
@@ -131,6 +135,7 @@ void VU_Thread::Reset()
 	m_ato_write_pos = 0;
 	m_write_pos = 0;
 	m_cached_read_pos = 0;
+	m_reserved_end = 0;
 	m_notify_pending = false;
 	m_ato_read_pos = 0;
 	m_read_pos = 0;
@@ -146,11 +151,18 @@ void VU_Thread::Reset()
 void VU_Thread::ExecuteRingBuffer()
 {
 	Threading::SetNameOfCurrentThread("MTVU");
-	PerformanceMetrics::AdpfRegisterCallingThread(); // ADPF: MTVU is often the limiting CPU thread (Android)
+	ThreadObserver::ScopedThread observed(ThreadObserver::Role::VU1);
 
 	for (;;)
 	{
-		semaEvent.WaitForWorkWithSpin();
+		if (Placement::WaitSpins(Placement::WaitGroup::VU1ForWork))
+		{
+			Placement::SpinIn group(Placement::WaitGroup::VU1ForWork);
+			if (semaEvent.WaitForWorkWithSpin())
+				Placement::NoteCaught(Placement::WaitGroup::VU1ForWork);
+		}
+		else
+			Placement::NoteOversleep(Placement::WaitGroup::VU1ForWork, semaEvent.WaitForWork());
 		if (m_shutdown_flag.load(std::memory_order_acquire))
 			break;
 
@@ -175,6 +187,8 @@ void VU_Thread::ExecuteRingBuffer()
 						VU1.VI[REG_TPC].UL = addr & 0x7FF;
 					CpuVU1->SetStartPC(VU1.VI[REG_TPC].UL << 3);
 					CpuVU1->Execute(vu1RunCycles);
+					// VU1.cycle started at 0 above: it is now this program's length.
+					__atomic_store_n(&g_vu1_cycles_run, g_vu1_cycles_run + VU1.cycle, __ATOMIC_RELAXED);
 					gifUnit.gifPath[GIF_PATH_1].FinishGSPacketMTVU();
 					semaXGkick.Post(); // Tell MTGS a path1 packet is complete
 					vuCycles[vuCycleIdx].store(VU1.cycle, std::memory_order_release);
@@ -246,6 +260,7 @@ __ri void VU_Thread::WaitOnSize(s32 size, bool before_wrap)
 	// Hit on every VIF1 push, and almost always answered by one of the two breaks below,
 	// so the clock is not read until the first yield actually happens.
 	u64 wait_begin = 0;
+	std::optional<Threading::SpinTimer> spin;
 	bool fresh = false;
 
 	for (;;)
@@ -253,9 +268,10 @@ __ri void VU_Thread::WaitOnSize(s32 size, bool before_wrap)
 		// Load the shared read position only when the last copy shows too little room. A copy
 		// taken in an earlier lap can look like one in the current lap, so "the reader only moves
 		// forward" is not enough. What keeps a stale copy safe: the writer reloads it before it
-		// comes within size + 4096 words of it, and two lap ends differ by less than one item (a
-		// lap ends when the next item does not fit), so with no item over 4096 words (asserted in
-		// ReserveSpace) the writer always reloads before it can carry the copy into a new lap.
+		// comes within size + 4096 words of it, and two lap ends differ by less than one reservation
+		// (a lap ends when the next reservation does not fit), so with no reservation over 4096
+		// words (asserted in ReserveSpace) the writer always reloads before it can carry the copy
+		// into a new lap.
 		s32 readPos = m_cached_read_pos;
 		if (fresh)
 			readPos = m_cached_read_pos = GetReadPos();
@@ -277,29 +293,37 @@ __ri void VU_Thread::WaitOnSize(s32 size, bool before_wrap)
 		{          // Let MTVU run to free up buffer space
 			if (wait_begin == 0)
 				wait_begin = EECycleRateSampler::BeginWait();
+			if (!spin)
+				spin.emplace();
 			KickStart();
 			// Locking might trigger a full flush of the ring buffer. Yield
 			// will be more aggressive, and only flush the minimal size.
 			// Performance will be smoother but it will consume extra CPU cycle
 			// on the EE thread (not an issue on 4 cores).
+			spin->Yielding();
 			std::this_thread::yield();
 		}
 	}
 
 	if (wait_begin != 0)
 		EECycleRateSampler::EndVU1Wait(wait_begin);
+	if (spin)
+		Threading::AddSpinTime(spin->End());
 }
 
-// Makes sure theres enough room in the ring buffer
-// to write a continuous 'size * sizeof(u32)' bytes
+// Makes sure theres enough room in the ring buffer to write a continuous 'size * sizeof(u32)'
+// bytes. It reserves at least 1024 words, so the items that follow (an UNPACK record is about 17
+// words and its data) find their room by one compare in Reserve, without a look at the VU thread's
+// read position on each one. A reservation is never over 4096 words, for WaitOnSize's margin.
 void VU_Thread::ReserveSpace(s32 size)
 {
 	pxAssert(m_write_pos < buffer_size);
 	pxAssert(size <= _4kb); // WaitOnSize's cached read position needs items within its margin.
 	pxAssert(size < buffer_size);
 	pxAssert(size > 0);
+	const s32 want = std::max(size, static_cast<s32>(_1kb));
 
-	if (m_write_pos + size > (buffer_size - 1))
+	if (m_write_pos + want > (buffer_size - 1))
 	{
 		WaitOnSize(1, true); // Size of MTVU_NULL_PACKET
 		Write(MTVU_NULL_PACKET);
@@ -308,7 +332,8 @@ void VU_Thread::ReserveSpace(s32 size)
 		CommitWritePos();
 	}
 
-	WaitOnSize(size);
+	WaitOnSize(want);
+	m_reserved_end = m_write_pos + want;
 }
 
 // Use this when reading read_pos from ee thread
@@ -502,7 +527,7 @@ void VU_Thread::ExecuteVU(u32 vu_addr, u32 vif_top, u32 vif_itop, u32 fbrst)
 {
 	MTVU_LOG("MTVU - ExecuteVU!");
 	Get_MTVUChanges(); // Clear any pending interrupts
-	ReserveSpace(5);
+	Reserve(5);
 	Write(MTVU_VU_EXECUTE);
 	Write(vu_addr);
 	Write(vif_top);
@@ -538,7 +563,7 @@ void VU_Thread::VifUnpack(vifStruct& _vif, VIFregisters& _vifRegs, const u8* dat
 {
 	MTVU_LOG("MTVU - VifUnpack!");
 	u32 vif_copy_size = (u32)((uptr)&_vif.StructEnd - (uptr)&_vif.tag);
-	ReserveSpace(1 + size_u32(vif_copy_size) + size_u32(sizeof(VIFregistersMTVU)) + 1 + size_u32(size));
+	Reserve(1 + size_u32(vif_copy_size) + size_u32(sizeof(VIFregistersMTVU)) + 1 + size_u32(size));
 	Write(MTVU_VIF_UNPACK);
 	Write(&_vif.tag, vif_copy_size);
 	WriteRegs(&_vifRegs);
@@ -551,7 +576,7 @@ void VU_Thread::VifUnpack(vifStruct& _vif, VIFregisters& _vifRegs, const u8* dat
 {
 	MTVU_LOG("MTVU - VifUnpack!");
 	u32 vif_copy_size = (u32)((uptr)&_vif.StructEnd - (uptr)&_vif.tag);
-	ReserveSpace(1 + size_u32(vif_copy_size) + size_u32(sizeof(VIFregistersMTVU)) + 1 + size_u32(size) + 2);
+	Reserve(1 + size_u32(vif_copy_size) + size_u32(sizeof(VIFregistersMTVU)) + 1 + size_u32(size) + 2);
 	Write(MTVU_VIF_UNPACK);
 	Write(&_vif.tag, vif_copy_size);
 	WriteRegs(&_vifRegs);
@@ -567,7 +592,7 @@ void VU_Thread::VifUnpack(vifStruct& _vif, VIFregisters& _vifRegs, const u8* dat
 void VU_Thread::WriteMicroMem(u32 vu_micro_addr, const void* data, u32 size)
 {
 	MTVU_LOG("MTVU - WriteMicroMem!");
-	ReserveSpace(3 + size_u32(size));
+	Reserve(3 + size_u32(size));
 	Write(MTVU_VU_WRITE_MICRO);
 	Write(vu_micro_addr);
 	Write(size);
@@ -578,7 +603,7 @@ void VU_Thread::WriteMicroMem(u32 vu_micro_addr, const void* data, u32 size)
 void VU_Thread::WriteDataMem(u32 vu_data_addr, const void* data, u32 size)
 {
 	MTVU_LOG("MTVU - WriteDataMem!");
-	ReserveSpace(3 + size_u32(size));
+	Reserve(3 + size_u32(size));
 	Write(MTVU_VU_WRITE_DATA);
 	Write(vu_data_addr);
 	Write(size);
@@ -589,7 +614,7 @@ void VU_Thread::WriteDataMem(u32 vu_data_addr, const void* data, u32 size)
 void VU_Thread::WriteCol(vifStruct& _vif)
 {
 	MTVU_LOG("MTVU - WriteCol!");
-	ReserveSpace(1 + size_u32(sizeof(_vif.MaskCol)));
+	Reserve(1 + size_u32(sizeof(_vif.MaskCol)));
 	Write(MTVU_VIF_WRITE_COL);
 	Write(&_vif.MaskCol, sizeof(_vif.MaskCol));
 	m_notify_pending = true;
@@ -598,7 +623,7 @@ void VU_Thread::WriteCol(vifStruct& _vif)
 void VU_Thread::WriteRow(vifStruct& _vif)
 {
 	MTVU_LOG("MTVU - WriteRow!");
-	ReserveSpace(1 + size_u32(sizeof(_vif.MaskRow)));
+	Reserve(1 + size_u32(sizeof(_vif.MaskRow)));
 	Write(MTVU_VIF_WRITE_ROW);
 	Write(&_vif.MaskRow, sizeof(_vif.MaskRow));
 	m_notify_pending = true;
@@ -607,7 +632,7 @@ void VU_Thread::WriteRow(vifStruct& _vif)
 void VU_Thread::WriteRowPair(u32 lane, u32 w0, u32 w1)
 {
 	MTVU_LOG("MTVU - WriteRowPair!");
-	ReserveSpace(4);
+	Reserve(4);
 	Write(MTVU_VIF_WRITE_ROW_PAIR);
 	Write(lane);
 	Write(w0);

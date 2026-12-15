@@ -274,6 +274,33 @@ public class NativeApp {
 	/** Pick a subtype for whatever device is in {@code port}; devices without subtypes ignore it. */
 	public static native void usbSetDeviceSubtype(int port, int subtype);
 
+	// ---- EyeToy camera (Controls, USB Devices) ---------------------------------
+
+	/** The device's cameras as one {@code "<camera id>\t<facing>"} per line, the facing numbered as
+	 *  camera2 numbers it (0 front, 1 back, 2 external). Read by EyeToyCamera. */
+	public static native String eyeToyCameras();
+
+	/** The camera id the EyeToy on {@code port} sees through, empty for the default. */
+	public static native String usbEyeToyCamera(int port);
+
+	/** Store the camera for the EyeToy on {@code port}; an EyeToy in a running game switches to it. */
+	public static native void usbSetEyeToyCamera(int port, String id);
+
+	/** The screen's turn from the device's natural orientation, in degrees, which a built-in
+	 *  camera's picture is turned back by. Pushed by EmulationSurface. */
+	public static native void setCameraDisplayRotation(int degrees);
+
+	/** Called from native (the camera's own thread) when a game starts the EyeToy and the camera
+	 *  permission is not held: the app asks for it. Nothing may escape: native makes no exception
+	 *  check beyond clearing one. */
+	public static void onEyeToyCameraWanted() {
+		try {
+			com.armsx2.input.EyeToyCamera.INSTANCE.wanted();
+		} catch (Throwable t) {
+			android.util.Log.e("ARMSX2", "onEyeToyCameraWanted failed", t);
+		}
+	}
+
 	// ---- Microphone (Audio settings) -------------------------------------------
 
 	/** The phone's microphones as one {@code "<Android device id>\t<name>"} per line, where the name is
@@ -405,6 +432,12 @@ public class NativeApp {
 	 *  repoints the global CDVD, so it declines rather than disturb a live game). Reads the disc:
 	 *  call off the UI thread. */
 	public static native String getAchievementsHashForPath(String imagePath);
+
+	/** The achievement sets RetroAchievements loads for the signed-in player with the disc of this
+	 *  hash ({@link #getAchievementsHashForPath}), each with the game id its achievements are listed
+	 *  under on the site: {"sets":[{"id","gameId","type","title"}]}, type 0 the game's own set, 1 a
+	 *  bonus set. Empty when signed out or on a failure. Waits on the network: off the UI thread. */
+	public static native String getAchievementSetsForHash(String hash);
 
 	/** Live RetroAchievements rich-presence string. Recomputed every
 	 *  second on the native side from the game's RAM. Empty when no game,
@@ -1105,16 +1138,7 @@ public class NativeApp {
 	 *  installed. Pushed with the per-game driver pick before each boot. The core's malisx2 notice
 	 *  says "installed but not selected" instead of "get it" when this is not empty. */
 	public static native void setMaliSX2InstalledPack(String name);
-	/** Affinity Control Mode: 0 off (scheduler decides), 1-6 EE/VU/GS priority orders,
-	 *  7 Performance Cores. Read when the VM boots — set it before runVMThread. */
-	public static native void setAffinityMode(int mode);
 
-	/**
-	 * Whether the IOP thread setting should start on for this device (IopThread::DefaultOnForHost in the core): the
-	 * performance tier is two or three cores and the core would run the thread. mtvu is the MTVU setting, which counts
-	 * one more thread. Callable before the VM exists.
-	 */
-	public static native boolean iopThreadDefaultOn(boolean mtvu);
 	public static native void renderPreloading(int value);
 
 	/** Flip texture dumping on/off live (PCSX2's ToggleTextureDumping hotkey).
@@ -1187,6 +1211,10 @@ public class NativeApp {
 	 *  lsfgAvailability() re-reads it. The import always writes to the same path, so nothing
 	 *  else can notice. */
 	public static native void lsfgDllChanged();
+
+	/** The user switched frame generation back on: forget that it made this GPU fail, so the
+	 *  next device tries it again. Safe to call with no game running. */
+	public static native void lsfgRetry();
 
 	public static native void flushShaderCache();
 

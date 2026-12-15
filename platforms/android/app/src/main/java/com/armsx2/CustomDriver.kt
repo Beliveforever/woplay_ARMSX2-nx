@@ -150,8 +150,9 @@ object CustomDriver {
 
     // Our own Turnip: Mesa with the ARMSX2 driver patches, built as adrenotools packs.
     // The emulator recognises these builds by the `(git-axfl<N>-…)` token in
-    // driverInfo and takes the barrier-less in-pass read road on Adreno 650 and up
-    // (6xx only) under one of them (GSGPUDriverProfile.cpp). One release per pack, so the
+    // driverInfo and takes the barrier-less in-pass read road on Adreno 6xx gen2 and later
+    // (Mesa's generations; the 640 and up, and the 621 and 623) under one of them
+    // (GSGPUDriverProfile.cpp). One release per pack, so the
     // release name is the row title.
     // Listed on Adreno only: it is a Qualcomm driver and loads on nothing else. The first-run
     // setup offers it on Adreno 6xx, 7xx and the listed 8xx parts only ([setupSource]).
@@ -179,11 +180,11 @@ object CustomDriver {
         return renderer.replaceRange(number.range.first - 1, number.range.last + 1, model.toString())
     }
 
-    /** Adreno 6xx and 7xx, and the 8xx parts our Turnip's device table lists: 810, 829, 830 and 840.
-     *  On any other 8xx number (825, 845, 850) the pack finds no device it knows and Vulkan has no
+    /** Adreno 6xx and 7xx, and the 8xx parts our Turnip's device table lists: 810, 825, 829, 830, 840,
+     *  845 and 850. On any other 8xx number (812) the pack finds no device it knows and Vulkan has no
      *  GPU, so those parts are not offered it. Of the listed 8xx parts only the 830 has been run.
      *  GL_RENDERER reads like "Adreno (TM) 740", or a marketing name ([withAdrenoModelNumber]). */
-    private val ADRENO_ARMSX2_TURNIP = Regex("""Adreno\D*([67]\d\d|8(?:10|29|30|40))(?!\d)""", RegexOption.IGNORE_CASE)
+    private val ADRENO_ARMSX2_TURNIP = Regex("""Adreno\D*([67]\d\d|8(?:10|25|29|30|40|45|50))(?!\d)""", RegexOption.IGNORE_CASE)
     internal fun isArmsx2TurnipPart(renderer: String?): Boolean {
         val r = withAdrenoModelNumber(renderer) ?: return false
         return ADRENO_ARMSX2_TURNIP.containsMatchIn(r)

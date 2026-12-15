@@ -833,6 +833,35 @@ fun HelpText(text: String, modifier: Modifier = Modifier) {
     )
 }
 
+/**
+ * A tappable label with a line under it saying what it does, reachable with the pad like the
+ * other rows: the microphone's and the EyeToy camera's permission rows, the microphone test.
+ */
+@Composable
+internal fun DescribedActionRow(controllerId: String, label: String, description: String, onClick: () -> Unit) {
+    // PS2 Mode: the action as an item, its words (the microphone test's level) as its value.
+    com.armsx2.ui.ps2.LocalPs2Collector.current?.let { c ->
+        com.armsx2.ui.ps2.Ps2Collected(c, com.armsx2.ui.ps2.Ps2Node.Action(controllerId, label, sub = description) { onClick() })
+        return
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(rowAura())
+            .clickable(onClick = onClick)
+            .controllerFocusable(controllerId, onConfirm = onClick)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column {
+            Text(label, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+        }
+    }
+}
+
 /** Toggle row — label on left, status text on right. Tapping anywhere
  *  on the row flips the value via [onChange]. */
 @Composable
@@ -915,8 +944,9 @@ fun ToggleRow(
 /** Integer slider row — label + current value on top line, custom slim
  *  slider below. Replaces Material3's chunky default with a Canvas-drawn
  *  slider that matches the overlay's thin-line aesthetic: 3dp track,
- *  tick dots at each discrete step, 5dp thumb with a soft halo. Drag
- *  and tap-to-position both update the value.
+ *  tick dots at each discrete step, 5dp thumb with a soft halo. A
+ *  sideways drag moves the value and the arrows step it; a tap on the
+ *  track does nothing (see [DiscreteSlider]).
  *
  *  [onReset], when non-null, puts a Reset chip on the row and wires the controller's
  *  confirm button to it. Pass null when the value already IS the default — "is there
@@ -1209,7 +1239,7 @@ internal fun sliderStepForTyped(typed: String, min: Int, max: Int, format: (Int)
  *  current step, tick dots mark every step in the range, and the active
  *  track fills from min to the current value in PS2 blue. */
 @Composable
-private fun DiscreteSlider(
+internal fun DiscreteSlider(
     value: Int,
     min: Int,
     max: Int,
@@ -1328,14 +1358,12 @@ private fun DiscreteSlider(
                             // the list. The slider value is never modified.
                         }
                         else -> {
-                            // mode == 0: the arbitration loop exited via the !change.pressed
-                            // break (the pointer lifted) before either axis crossed slop. That
-                            // is exactly a clean tap. Because total motion stayed under
-                            // touch-slop it cannot have been the start of a scroll, so it is
-                            // safe to set the value to the tapped position (spec nice-to-have).
-                            if (abs(totalDx) < slop && abs(totalDy) < slop) {
-                                commit(down.position.x + totalDx)
-                            }
+                            // mode == 0: the pointer lifted before either axis crossed slop, a tap.
+                            // A tap leaves the value alone. The touch that stops a scrolling page,
+                            // or one meant for the row beside it, lands here as often as a meant
+                            // one, and would set the setting to wherever it fell, unseen: a Display
+                            // FPS Cap of 1 looks like a broken emulator. A drag moves the value;
+                            // the arrows and the typed value make exact changes.
                         }
                     }
                 }

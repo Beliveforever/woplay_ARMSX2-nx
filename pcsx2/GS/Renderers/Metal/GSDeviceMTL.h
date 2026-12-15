@@ -261,6 +261,17 @@ public:
 	// Spinning
 	ReadbackSpinManager m_spin_manager;
 	u32 m_encoders_in_current_cmdbuf = 0;
+	u32 m_readback_frame = ~0u;
+	u32 m_render_passes_since_submit = 0;
+	u32 m_draws_since_submit = 0;
+	u32 m_next_in_pass_kick_offer = 0;
+	static constexpr u32 READBACK_KICK_PASSES = 8;
+	static constexpr u32 READBACK_KICK_DRAWS = 64;
+	u64 m_readback_block_ns_frame = 0;
+	u64 m_readback_block_ns_avg = 0;
+	u64 m_kick_ns_frame = 0;
+	u64 m_kick_cost_ns = 0;
+	u32 m_kick_budget_frame = ~0u;
 	u32 m_spin_timer = 0;
 	MRCOwned<id<MTLComputePipelineState>> m_spin_pipeline;
 	MRCOwned<id<MTLBuffer>> m_spin_buffer;
@@ -275,7 +286,7 @@ public:
 #if PCSX2_HAS_METALFX
 	API_AVAILABLE(macos(13.0), ios(16.0)) MRCOwned<id<MTLFXSpatialScaler>> m_mfx_spatial;
 	int m_mfx_in_w = 0, m_mfx_in_h = 0, m_mfx_out_w = 0, m_mfx_out_h = 0;
-	MTLPixelFormat m_mfx_in_fmt = MTLPixelFormatInvalid, m_mfx_out_fmt = MTLPixelFormatInvalid;
+	MTLPixelFormat m_mfx_in_fmt = MTLPixelFormatInvalid;
 #endif
 	std::vector<MRCOwned<id<MTLRenderPipelineState>>> m_convert_pipeline;
 	MRCOwned<id<MTLRenderPipelineState>> m_present_pipeline[static_cast<int>(PresentShader::Count)];
@@ -405,6 +416,9 @@ public:
 	void FlushEncoders();
 	/// Flush pending operations and spins the GPU for a download.
 	void FlushEncodersForReadback();
+	void RollKickBudgetFrame();
+	void NoteKick(u64 ticks);
+	void NoteReadbackBlock(u64 ticks);
 	/// End current render pass without flushing
 	void EndRenderPass();
 	/// Prepare to begin a new render pass
@@ -439,14 +453,11 @@ public:
 
 	bool DoCAS(GSTexture* sTex, GSTexture* dTex, bool sharpen_only, const std::array<u32, NUM_CAS_CONSTANTS>& constants) override;
 
-	/// (Re)builds m_mfx_spatial when the src/dst size or format changes. Returns false on failure.
-	/// On simulator builds (PCSX2_HAS_METALFX=0) this is a no-op stub returning false.
 #if PCSX2_HAS_METALFX
-	API_AVAILABLE(macos(13.0), ios(16.0)) bool EnsureMetalFXSpatial(GSTexture* sTex, GSTexture* dTex);
-#else
-	bool EnsureMetalFXSpatial(GSTexture* sTex, GSTexture* dTex);
+	/// (Re)builds m_mfx_spatial and m_mfx_output when a size or the input format changes. Returns false on failure.
+	API_AVAILABLE(macos(13.0), ios(16.0)) bool EnsureMetalFXSpatial(GSTexture* sTex, int width, int height);
+	bool DoMetalFXSpatial(GSTexture* sTex, int width, int height) override;
 #endif
-	bool DoMetalFXSpatial(GSTexture* sTex, GSTexture* dTex) override;
 
 	MRCOwned<id<MTLFunction>> LoadShader(NSString* name);
 	MRCOwned<id<MTLRenderPipelineState>> MakePipeline(MTLRenderPipelineDescriptor* desc, id<MTLFunction> vertex, id<MTLFunction> fragment, NSString* name);
