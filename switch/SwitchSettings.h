@@ -177,6 +177,7 @@ inline constexpr Choice C_launcherLanguage[] = {
 inline constexpr Choice C_launcherTheme[] = { {"PS2","animated"}, {"Classic","classic"} };
 inline constexpr Choice C_gridColumns[] = { {"3","3"}, {"4","4"}, {"5","5"}, {"6","6"}, {"7","7"}, {"8","8"} };
 inline constexpr Choice C_gridRows[] = { {"1","1"}, {"2","2"}, {"3","3"} };
+inline constexpr Choice C_startPage[] = { {"Recent","recent"}, {"All games","all"}, {"Favorites","favorites"} };
 
 enum { SCR_GRAPHICS, SCR_DISPLAY, SCR_OSD, SCR_ENHANCE, SCR_GS_FIXES, SCR_AUDIO, SCR_EMU, SCR_ADVANCED,
        SCR_GAMEFIXES, SCR_FRAMERATE, SCR_CONTROLLER, SCR_SYSTEM, SCR_POST, SCR_TEXTURES, SCR_GS_ADVANCED,
@@ -534,6 +535,7 @@ inline constexpr Opt S_framegen[] = {
 inline constexpr Opt S_launcher[] = {
   O_CHOICE("Language",          "Wrapper/Language",       C_launcherLanguage, "system"),
   O_CHOICE("Theme",             "Wrapper/Theme",          C_launcherTheme, "animated"),
+  O_CHOICE("Start page",        "Wrapper/StartPage",      C_startPage,     "recent"),
   O_CHOICE("Games per row",     "Wrapper/GridColumns",    C_gridColumns,   "6"),
   O_CHOICE("Rows per page",     "Wrapper/GridRows",       C_gridRows,      "2"),
   O_BOOL("Show game titles",  "Wrapper/ShowGameTitles", "true"),
