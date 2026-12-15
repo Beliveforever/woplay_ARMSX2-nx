@@ -56,7 +56,7 @@ struct Opt {
 
 inline constexpr char RENDERER_KEY[] = "EmuCore/GS/Renderer";
 inline constexpr char GS_FIXES_KEY[] = "EmuCore/GS/UserHacks";
-inline constexpr char GS_BACK_THREAD_KEY[] = "EmuCore/GS/GSBackThreadMode";
+inline constexpr char GS_BACK_THREAD_KEY[] = "EmuCore/GS/GSSplitChoice";
 inline constexpr char ETHERNET_KEY[] = "DEV9/Eth/EthEnable";
 inline constexpr char HDD_KEY[] = "DEV9/Hdd/HddEnable";
 inline constexpr char CHEATS_KEY[] = "EmuCore/EnableCheats";
@@ -87,6 +87,8 @@ inline constexpr Choice C_upscale[]  = { {"1x (native ~480p)","1"},{"1.5x","1.5"
                                      {"3x (~1080p)","3"},{"4x (~1440p)","4"},{"5x (~1800p)","5"},{"6x (4K ~2160p)","6"} };
 inline constexpr Choice C_bool[]     = { {"Off","false"}, {"On","true"} };
 inline constexpr Choice C_offOn[]    = { {"Off","0"}, {"On","1"} };
+// The core's choices for its threads (ThreadSetting). Automatic follows the game database, then the Switch's default.
+inline constexpr Choice C_threadChoice[] = { {"Automatic","0"}, {"On","1"}, {"Off","2"} };
 inline constexpr Choice C_aspect[]   = { {"Auto 4:3/3:2","Auto 4:3/3:2"}, {"4:3","4:3"}, {"16:9","16:9"},
                                      {"10:7","10:7"}, {"21:9","21:9"}, {"20:9","20:9"},
                                      {"19.5:9","19.5:9"}, {"Stretch","Stretch"}, {"Custom","Custom"} };
@@ -273,9 +275,9 @@ inline constexpr Opt S_textures[] = {
 };
 inline constexpr Opt S_gs_advanced[] = {
   O_CHOICE("Hardware download mode", "EmuCore/GS/HWDownloadMode", C_hwdl, "0"),
-  O_CHOICE("GS multithreading", GS_BACK_THREAD_KEY, C_offOn, "0"),
-  O_BOOLG("Run the GS back thread on its own core", "EmuCore/GS/GSBackThreadUseCore3", "false", GS_BACK_THREAD_KEY, "0"),
-  O_RENDERER("Present from the GS back thread", "EmuCore/GS/GSBackThreadQueueVsync", C_bool, "true", "18", GS_BACK_THREAD_KEY, "0"),
+  O_CHOICE("GS multithreading", GS_BACK_THREAD_KEY, C_threadChoice, "0"),
+  O_BOOLG("Run the GS back thread on its own core", "EmuCore/GS/GSBackThreadUseCore3", "false", GS_BACK_THREAD_KEY, "2"),
+  O_RENDERER("Present from the GS back thread", "EmuCore/GS/GSBackThreadQueueVsync", C_bool, "true", "18", GS_BACK_THREAD_KEY, "2"),
   O_CHOICE("Texture barriers", "EmuCore/GS/OverrideTextureBarriers", C_barrier, "-1"),
   O_CHOICE("Depth feedback", "EmuCore/GS/DepthFeedbackMode", C_depth_feedback, "1"),
   O_BOOL("Coalesce render passes", "EmuCore/GS/CoalesceRenderPasses", "false"),
@@ -346,11 +348,11 @@ inline constexpr Opt S_cpu[] = {
   O_CHOICE("EE cycle rate",    "EmuCore/Speedhacks/EECycleRate", C_eecr, "0"),
   O_CHOICE("EE cycle skip",    "EmuCore/Speedhacks/EECycleSkip", C_eecs, "0"),
   O_BOOL("Dynamic EE cycle rate", "EmuCore/Speedhacks/DynamicEECycleRate", "false"),
-  O_BOOL("MTVU (multi-threaded VU1)", "EmuCore/Speedhacks/vuThread", "true"),
+  O_CHOICE("MTVU (multi-threaded VU1)", "EmuCore/Speedhacks/VU1ThreadChoice", C_threadChoice, "0"),
   O_BOOL("Instant VU1",      "EmuCore/Speedhacks/vu1Instant", "true"),
   O_BOOL("VU flag hack",     "EmuCore/Speedhacks/vuFlagHack", "true"),
   O_BOOL("VU1 ahead-of-time compiler", "EmuCore/CPU/Recompiler/EnableVUAot", "true"),
-  O_BOOL("IOP thread",       "EmuCore/Speedhacks/iopThread", "false"),
+  O_CHOICE("IOP thread",     "EmuCore/Speedhacks/IOPThreadChoice", C_threadChoice, "0"),
   O_BOOL("Fast CDVD",        "EmuCore/Speedhacks/fastCDVD", "false"),
   O_BOOL("Automatic performance tuning", "EmuCore/AutoTune", "false"),
   O_BOOL("Pin emulation threads", "EmuCore/EnableThreadPinning", "false"),

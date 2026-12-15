@@ -533,6 +533,23 @@ static bool dropRetiredSettings() {
   return true;
 }
 
+// A game's own on/off for the three threads becomes the On or Off of the choice that replaced it, as the core does for
+// its game files (VMManager::Internal::MigrateGameSettings). The launcher's base settings drop the old keys instead.
+static void migrateThreadChoices(Store &game) {
+  static const char *const keys[][2]={
+    {"EmuCore/Speedhacks/vuThread","EmuCore/Speedhacks/VU1ThreadChoice"},
+    {"EmuCore/Speedhacks/iopThread","EmuCore/Speedhacks/IOPThreadChoice"},
+    {"EmuCore/GS/GSBackThreadMode","EmuCore/GS/GSSplitChoice"},
+  };
+  for(const auto &key:keys){
+    const char *old=storeGet(game,key[0],nullptr);
+    if(!old) continue;
+    const bool on=*old&&strcmp(old,"false")!=0&&strcmp(old,"0")!=0;
+    if(!storeHas(game,key[1])) storeSet(game,key[1],on?"1":"2");
+    storeRemove(game,key[0]);
+  }
+}
+
 // Clamping modes are one choice in the launcher and separate switches in PCSX2.
 static void expandClampingModes(Store &effective) {
   for(const auto &clamp:CLAMP_MODES){
@@ -633,8 +650,8 @@ static const SettingHelpEntry SETTING_HELP[] = {
    "Synchronizes presentation with the display to reduce tearing. It can add latency."},
   {"EmuCore/GS/SkipDuplicateFrames", "Performance / latency trade-off",
    "Avoids presenting unchanged frames in many 25/30 FPS games. The frame is still emulated; only the repeated present is skipped. It can free GPU time but may worsen pacing."},
-  {"EmuCore/GS/GSBackThreadMode", "GS multithreading",
-   "Runs GS rendering on a second thread. It helps heavy rendering such as high upscaling; if a game shows graphics glitches, turn it back off."},
+  {"EmuCore/GS/GSSplitChoice", "GS multithreading",
+   "Runs GS rendering on a second thread. It helps heavy rendering such as high upscaling; if a game shows graphics glitches, set it to Off. Automatic keeps it off."},
   {"EmuCore/GS/GSBackThreadUseCore3", "GS multithreading",
 #ifdef __SWITCH2__
    "Moves the GS front thread to the console's spare CPU core (the last of the Switch 2's six) and gives the GS back thread the core it leaves, so each GS thread runs on a core of its own."},
@@ -711,8 +728,10 @@ static const SettingHelpEntry SETTING_HELP[] = {
    "Skips EE cycles to reduce CPU load. It can cause slowdowns or glitches."},
   {"EmuCore/EnableFastBoot", "Boot",
    "Skips the PS2 BIOS intro and boots the game directly."},
-  {"EmuCore/Speedhacks/vuThread", "Performance",
-   "Runs VU1 on its own thread (MTVU). A large speedup in most games."},
+  {"EmuCore/Speedhacks/VU1ThreadChoice", "Performance",
+   "Runs VU1 on its own thread (MTVU). A large speedup in most games. Automatic turns it on, except for the games the game database turns it off for."},
+  {"EmuCore/Speedhacks/IOPThreadChoice", "Performance",
+   "Runs the IOP, the PS2's input/output processor, on its own thread. Automatic turns it on only for the games the game database lists it for."},
   {"EmuCore/Speedhacks/vu1Instant", "Performance",
    "Runs VU1 programs immediately. Faster; turn it off only for a game that needs it."},
   {"EmuCore/Speedhacks/vuFlagHack", "Performance",
@@ -5494,6 +5513,7 @@ static int perGameMenu(Game &g) {
   else if(!g.pathKey.empty()&&regularFileExists(pathGp)) storeLoad(g_game,pathGp.c_str());
   else if(g.legacyUnique&&!g.legacyKey.empty()&&regularFileExists(legacyGp)) storeLoad(g_game,legacyGp.c_str());
   else g_game.kv.clear();
+  migrateThreadChoices(g_game);
   const PageScope page([&]{ drawGameMenu(g,sel); });
   beginScreenFx();
   for(;;){
@@ -5734,6 +5754,7 @@ static bool prepareLaunch(const std::string &key,const std::string &pathKey,cons
     if(!regularFileExists(profile)&&!pathKey.empty()) profile=std::string(GAMECFG_DIR)+"/"+pathKey+".ini";
     if(!regularFileExists(profile)&&legacyUnique&&!legacyKey.empty()) profile=std::string(GAMECFG_DIR)+"/"+legacyKey+".ini";
     storeLoad(overrides,profile.c_str());
+    migrateThreadChoices(overrides);
     if(!overrides.kv.empty()) launcherLog("per-game settings: %s (%zu values)",profile.c_str(),overrides.kv.size());
   }
 #ifdef __SWITCH2__
