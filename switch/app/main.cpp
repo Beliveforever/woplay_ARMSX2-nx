@@ -1,3 +1,6 @@
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+#include "../../../GBAStationEX/tools/cores/native/nx_module.h"
+#endif
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // Copyright(c) 2026: PalindromicBreadLoaf (palindromicbreadloaf@tuta.com)
 // SPDX-License-Identifier: GPL-3.0+
@@ -17,6 +20,9 @@
 #include "pcsx2/Host.h"
 #include "pcsx2/INISettingsInterface.h"
 #include "pcsx2/ImGui/SwitchQuickMenu.h"
+#ifndef __SWITCH2__
+void WoPlayPS2Action(int, int);
+#endif
 #include "switch/SwitchSettings.h"
 #include "pcsx2/MTGS.h"
 #include "pcsx2/SIO/Pad/Pad.h"
@@ -99,7 +105,7 @@ namespace
 	// core of the renderer it was asked for with a handoff file naming the game and the launcher to return to.
 	constexpr const char* YADOKARI_ROOT = "sdmc:/switch/armsx2-nx";
 	constexpr const char* LOGS_DIR = "sdmc:/switch/armsx2-nx/logs";
-	constexpr const char* SETTINGS_PATH = "sdmc:/switch/armsx2-nx/inis/PCSX2.ini";
+	const char* SETTINGS_PATH = "sdmc:/switch/armsx2-nx/inis/PCSX2.ini";
 	constexpr const char* LAUNCH_HANDOFF_PATH = "sdmc:/switch/armsx2-nx/launch.ini";
 	// The launcher's own settings, with its SMB shares.
 	constexpr const char* LAUNCHER_SETTINGS_PATH = "sdmc:/switch/armsx2-nx/launcher.ini";
@@ -248,6 +254,21 @@ namespace
 		}
 
 		Error error;
+#ifndef __SWITCH2__
+		if (wo_nx_active())
+		{
+			auto& si = *s_settings_interface;
+			si.SetStringValue("Folders", "Bios", "sdmc:/WoPlay/system/ps2");
+			si.SetStringValue("Folders", "MemoryCards", wo_save_dir());
+			si.SetStringValue("Folders", "Savestates", wo_state_dir());
+			si.SetStringValue("Folders", "Cheats", wo_cheat_dir());
+			si.SetBoolValue("EmuCore", "EnableCheats", true);
+			si.SetIntValue("EmuCore/GS", "Renderer", static_cast<int>(GSRendererType::VK));
+			si.SetFloatValue("EmuCore/GS", "upscale_multiplier", std::clamp(std::atoi(wo_option("Resolution", "1")), 1, 3));
+			si.SetBoolValue("EmuCore/GS", "OsdShowFPS", std::string_view(wo_option("ShowFPS", "0")) == "1");
+			si.SetBoolValue("Switch", "FrameGeneration", std::string_view(wo_option("LSFG", "0")) == "1");
+		}
+#endif
 		if (!s_settings_interface->Save(&error))
 		{
 			ERROR_LOG("Failed to save settings: {}", error.GetDescription());
@@ -343,6 +364,11 @@ namespace
 	// Switch ends the application instead.
 	[[noreturn]] void ExitCore(int status)
 	{
+#ifndef __SWITCH2__
+		if (wo_nx_active())
+			Log::SetHostOutputLevel(LOGLEVEL_NONE, nullptr);
+		wo_nx_close(status ? "ARMSX2 startup failed" : nullptr);
+#endif
 		Horizon::SaltyNX::Stop();
 		Horizon::ShutdownNetwork();
 		// (_Exit leaves stdio buffers unwritten, and the Switch writes the log every 2 s)
@@ -636,6 +662,16 @@ namespace
 
 	void FeedGamePad(u32 player, u64 held, HidAnalogStickState left, HidAnalogStickState right, bool captured = false)
 	{
+#ifndef __SWITCH2__
+		if (wo_nx_active() && player == 0 && !captured)
+		{
+			const auto l = left;
+			const auto r = right;
+			wo_nx_stick(0, held, l.x, l.y, r.x, r.y, &left.x, &left.y);
+			wo_nx_stick(1, held, l.x, l.y, r.x, r.y, &right.x, &right.y);
+			held = wo_nx_buttons(held);
+		}
+#endif
 		if (captured)
 		{
 			held = 0;
@@ -690,7 +726,21 @@ namespace
 #else
 			constexpr u64 guest_held = 0, guest_down = 0;
 #endif
+#ifndef __SWITCH2__
+			if (wo_nx_active())
+			{
+				int slot = 0;
+				const int action = wo_nx_action(&slot);
+				if (action)
+					Host::RunOnCPUThread([action, slot]() {
+						WoPlayPS2Action(action, slot);
+					});
+			}
+#endif
 			const bool captured =
+#ifndef __SWITCH2__
+				wo_nx_active() ? wo_nx_paused() :
+#endif
 				SwitchQuickMenu::CaptureInput(held[0] | guest_held, padGetButtonsDown(&s_pads[0]) | guest_down);
 			const VMState state = VMManager::GetState();
 			if ((!captured && state == VMState::Running) || (captured && !was_captured && VMManager::HasValidVM()))
@@ -766,7 +816,14 @@ void HorizonHost::LoadPadBindings(const SettingsInterface& settings)
 			const auto& binding = SwitchSettings::PAD_BINDINGS[i];
 			const std::string_view path(binding.keys[player]);
 			const std::string key(path.substr(path.rfind('/') + 1));
-			const std::string name = settings.GetStringValue(section.c_str(), key.c_str(), binding.default_button);
+			// WoPlay has already resolved the user's binding into a virtual pad.
+#ifndef __SWITCH2__
+			const bool mapped = wo_nx_active() && player == 0;
+#else
+			const bool mapped = false;
+#endif
+			const std::string name = mapped ? binding.default_button :
+				settings.GetStringValue(section.c_str(), key.c_str(), binding.default_button);
 			auto button = std::find_if(std::begin(SwitchSettings::C_npad), std::end(SwitchSettings::C_npad),
 				[&](const auto& choice) { return name == choice.val; });
 			if (button == std::end(SwitchSettings::C_npad))
@@ -814,18 +871,44 @@ int main(int argc, char* argv[])
 	Horizon::AuditHeapToExitTrace("startup");
 
 	Log::SetTimestampsEnabled(true);
-	// The previous run's log stays as emulog.prev.txt (on the Switch 2 a crash leaves no report, only its log).
+#ifndef __SWITCH2__
+	if (wo_nx_open("armsx2") < 0)
+		ExitCore(1);
+	if (wo_nx_active())
 	{
-		const std::string log_path = Path::Combine(LOGS_DIR, "emulog.txt");
-		const std::string prev_path = Path::Combine(LOGS_DIR, "emulog.prev.txt");
-		std::remove(prev_path.c_str());
-		std::rename(log_path.c_str(), prev_path.c_str());
+		Log::SetHostOutputLevel(woplay_core_log_enabled(1) ? LOGLEVEL_DEBUG : LOGLEVEL_INFO,
+			[](LOGLEVEL level, ConsoleColors, std::string_view msg) {
+				const int severity = level == LOGLEVEL_ERROR ? 4 : level == LOGLEVEL_WARNING ? 3 :
+					level == LOGLEVEL_INFO ? 2 : 1;
+				if (woplay_core_log_enabled(severity))
+					woplay_core_log(severity, "armsx2", std::string(msg).c_str());
+			});
 	}
-	// INFO, as the launcher's EnableVerbose=false asks (SetFileLogPath opens it at DEBUG).
-	Log::SetFileOutputLevel(LOGLEVEL_INFO, Path::Combine(LOGS_DIR, "emulog.txt"));
+	else
+#endif
+	{
+		// The previous run's log stays as emulog.prev.txt (on the Switch 2 a crash leaves no report, only its log).
+		{
+			const std::string log_path = Path::Combine(LOGS_DIR, "emulog.txt");
+			const std::string prev_path = Path::Combine(LOGS_DIR, "emulog.prev.txt");
+			std::remove(prev_path.c_str());
+			std::rename(log_path.c_str(), prev_path.c_str());
+		}
+		// INFO, as the launcher's EnableVerbose=false asks (SetFileLogPath opens it at DEBUG).
+		Log::SetFileOutputLevel(LOGLEVEL_INFO, Path::Combine(LOGS_DIR, "emulog.txt"));
+	}
 	// (before other threads use sm: without a free session, attaching gives sm's up for a moment)
 	Horizon::SaltyNX::Start();
-	ReadLaunchHandoff();
+#ifndef __SWITCH2__
+	if (wo_nx_active())
+	{
+		s_launch_image = wo_rom();
+		static const std::string file = Path::Combine(wo_system_dir(), "PCSX2.ini");
+		SETTINGS_PATH = file.c_str();
+	}
+	else
+#endif
+		ReadLaunchHandoff();
 	HorizonHost::SetExitWhenVMEnds(!s_launch_image.empty());
 
 	if (HorizonFastmem::IsSupported())
@@ -839,6 +922,10 @@ int main(int argc, char* argv[])
 	EmuFolders::AppRoot = YADOKARI_ROOT;
 	EmuFolders::DataRoot = YADOKARI_ROOT;
 	EmuFolders::Settings = Path::Combine(YADOKARI_ROOT, "inis");
+#ifndef __SWITCH2__
+	if (wo_nx_active())
+		EmuFolders::Settings = EmuFolders::DataRoot = wo_system_dir();
+#endif
 	if (romfs_available)
 		EmuFolders::Resources = "romfs:/resources";
 	else if (!EmuFolders::SetResourcesDirectory())
@@ -901,6 +988,10 @@ int main(int argc, char* argv[])
 	}
 
 	HorizonException::Breadcrumb("starting input polling");
+#ifndef __SWITCH2__
+	if (wo_nx_active() && VMManager::HasValidVM())
+		WoPlayPS2Action(WoNone, 0);
+#endif
 	StartInputPolling();
 
 	HorizonException::Breadcrumb("entering main loop");

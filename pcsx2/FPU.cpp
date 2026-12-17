@@ -72,7 +72,12 @@ bool g_eeFprSlotsRelocated = false;
 
 void eeFprSyncSlotFormat()
 {
+	// The x86 JIT widens individual operands, keeping 32-bit values in memory.
+#if defined(_M_X64) || defined(__x86_64__)
+	const bool want = false;
+#else
 	const bool want = CHECK_FPU_FULL;
+#endif
 	if (want == g_eeFprSlotsRelocated)
 		return;
 

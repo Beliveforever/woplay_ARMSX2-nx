@@ -10,7 +10,7 @@
 
 // The DLL and the caches, on the SD card (newlib's default device). The DLL is looked for in the folder homebrew shares
 // first, then in ARMSX2-nx's own.
-inline constexpr const char* SWITCH_LSFG_SHARED_DLL_PATH = "/config/lsfg/Lossless.dll";
+inline constexpr const char* SWITCH_LSFG_SHARED_DLL_PATH = "sdmc:/WoPlay/system/common/lsfg/Lossless.dll";
 inline constexpr const char* SWITCH_LSFG_DLL_PATH = "/switch/armsx2-nx/lsfg/Lossless.dll";
 #ifdef __SWITCH2__
 inline constexpr const char* SWITCH_LSFG_VK_PIPELINE_CACHE = "/switch/armsx2-nx/cache/lsfg-vk-pipeline-cache.bin";

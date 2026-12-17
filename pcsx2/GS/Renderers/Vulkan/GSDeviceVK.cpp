@@ -1,3 +1,6 @@
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+#include "../../../../../GBAStationEX/tools/cores/native/nx_module.h"
+#endif
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
@@ -2337,6 +2340,15 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 		if (!SwitchLSFG_Present(m_present_queue, present_info, res))
 #endif
 			res = vkQueuePresentKHR(m_present_queue, &present_info);
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+		if (res == VK_SUCCESS && wo_nx_active())
+		{
+			wo_nx_surface(present_swap_chain->GetTextureFormat(), present_swap_chain->GetImageWidth(),
+				present_swap_chain->GetImageHeight());
+			wo_nx_present(m_instance, m_physical_device, m_device, m_present_queue, m_graphics_queue_family_index,
+				(unsigned long long)present_swap_chain->GetSwapChain(), (void (*)())vkGetInstanceProcAddr);
+		}
+#endif
 		if (stats)
 		{
 			const double present_elapsed_ms =

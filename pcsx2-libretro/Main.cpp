@@ -199,6 +199,15 @@ static void FallbackLog(enum retro_log_level level, const char* fmt, ...)
 // Settings + lifecycle
 //////////////////////////////////////////////////////////////////////////
 
+static std::string BiosDirectory(const char* system)
+{
+#ifdef _WIN32
+	if (const wchar_t* dir = _wgetenv(L"WOPLAY_PS2_BIOS"))
+		return Path::ToNativePath(StringUtil::WideStringToUTF8String(dir));
+#endif
+	return Path::Combine(system, "pcsx2/bios");
+}
+
 bool LibretroCore::InitializeConfig()
 {
 	// Everything (resources, bios, memcards, cache, ini) lives under
@@ -214,6 +223,10 @@ bool LibretroCore::InitializeConfig()
 	EmuFolders::AppRoot = Path::Combine(system_base, "pcsx2");
 	EmuFolders::Resources = Path::Combine(EmuFolders::AppRoot, "resources");
 	EmuFolders::DataRoot = EmuFolders::AppRoot;
+#ifdef _WIN32
+	if (const wchar_t* dir = _wgetenv(L"WOPLAY_PS2_RESOURCES"))
+		EmuFolders::Resources = Path::ToNativePath(StringUtil::WideStringToUTF8String(dir));
+#endif
 	// Normally derived inside SetDataDirectory(), which the libretro path
 	// bypasses (the frontend dictates the root) -- set it explicitly or the
 	// INI lands in the process cwd.
@@ -280,6 +293,14 @@ bool LibretroCore::InitializeConfig()
 			s_base_settings->SetStringValue(Pad::GetConfigSection(i).c_str(), "Type", "DualShock2");
 	}
 
+#ifdef _WIN32
+	if (_wgetenv(L"WOPLAY_PS2_BIOS"))
+		s_base_settings->SetStringValue("Folders", "Bios", BiosDirectory(system_base).c_str());
+	if (const wchar_t* dir = _wgetenv(L"WOPLAY_PS2_CARDS"))
+		s_base_settings->SetStringValue("Folders", "MemoryCards", Path::ToNativePath(StringUtil::WideStringToUTF8String(dir)).c_str());
+	if (const wchar_t* dir = _wgetenv(L"WOPLAY_PS2_STATES"))
+		s_base_settings->SetStringValue("Folders", "Savestates", Path::ToNativePath(StringUtil::WideStringToUTF8String(dir)).c_str());
+#endif
 	Error save_error;
 	if (!s_base_settings->Save(&save_error))
 		Console.ErrorFmt("Failed to save config: {}", save_error.GetDescription());
@@ -1147,7 +1168,7 @@ static void PopulateBiosOptions(retro_environment_t cb)
 		return;
 
 	FileSystem::FindResultsArray files;
-	FileSystem::FindFiles(Path::Combine(system_dir, "pcsx2/bios").c_str(), "*",
+	FileSystem::FindFiles(BiosDirectory(system_dir).c_str(), "*",
 		FILESYSTEM_FIND_FILES | FILESYSTEM_FIND_HIDDEN_FILES, &files);
 	for (const FILESYSTEM_FIND_DATA& fd : files)
 	{
@@ -2203,6 +2224,11 @@ RETRO_API void retro_unload_game(void)
 
 RETRO_API void retro_run(void)
 {
+	if (s_shutdown_requested.load(std::memory_order_acquire))
+	{
+		environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
+		return;
+	}
 	input_poll_cb();
 
 	bool options_updated = false;
@@ -2547,10 +2573,10 @@ RETRO_API unsigned retro_get_region(void)
 
 RETRO_API void* retro_get_memory_data(unsigned id)
 {
-	return nullptr;
+	return id == RETRO_MEMORY_SYSTEM_RAM && VMManager::HasValidVM() && eeMem ? eeMem->Main : nullptr;
 }
 
 RETRO_API size_t retro_get_memory_size(unsigned id)
 {
-	return 0;
+	return retro_get_memory_data(id) ? Ps2MemSize::ExposedRam : 0;
 }

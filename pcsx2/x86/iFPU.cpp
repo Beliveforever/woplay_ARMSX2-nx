@@ -200,7 +200,7 @@ void recMFC1()
 	else
 	{
 		// mem -> gpr
-		xMOVSX(xRegister64(regt), ptr32[&fpuRegs.fpr[_Fs_].UL]);
+		xMOVSX(xRegister64(regt), ptr32[&fpuRegs.fpr[_Fs_]]);
 	}
 }
 
@@ -233,7 +233,7 @@ void recMTC1()
 		else
 		{
 			pxAssert(!_hasXMMreg(XMMTYPE_FPREG, _Fs_));
-			xMOV(ptr32[&fpuRegs.fpr[_Fs_].UL], g_cpuConstRegs[_Rt_].UL[0]);
+			xMOV(ptr32[&fpuRegs.fpr[_Fs_]], g_cpuConstRegs[_Rt_].UL[0]);
 		}
 	}
 	else
@@ -253,7 +253,7 @@ void recMTC1()
 				if (xmmreg2 >= 0)
 					xMOVSS(xRegisterSSE(xmmreg2), xRegisterSSE(xmmgpr));
 				else
-					xMOVSS(ptr[&fpuRegs.fpr[_Fs_].UL], xRegisterSSE(xmmgpr));
+					xMOVSS(ptr[&fpuRegs.fpr[_Fs_]], xRegisterSSE(xmmgpr));
 			}
 		}
 		else
@@ -268,7 +268,7 @@ void recMTC1()
 			}
 			else
 			{
-				xMOV(ptr32[&fpuRegs.fpr[_Fs_].UL], xRegister32(regt));
+				xMOV(ptr32[&fpuRegs.fpr[_Fs_]], xRegister32(regt));
 			}
 		}
 	}
@@ -507,7 +507,7 @@ void FPU_MUL(int regd, int regt, bool reverseOperands)
 {
 	u8 *endMul = nullptr;
 
-	if (CHECK_FPUMULHACK)
+	if (EmuConfig.Gamefixes.FpuMulHack)
 	{
 		// 	if ((s == 0x3e800000) && (t == 0x40490fdb))
 		// 		return 0x3f490fda; // needed for Tales of Destiny Remake (only in a very specific room late-game)
@@ -532,7 +532,7 @@ void FPU_MUL(int regd, int regt, bool reverseOperands)
 
 	xMUL.SS(xRegisterSSE(regd), xRegisterSSE(regt));
 
-	if (CHECK_FPUMULHACK)
+	if (EmuConfig.Gamefixes.FpuMulHack)
 		x86SetJ8(endMul);
 }
 

@@ -301,7 +301,7 @@ namespace Threading
 				return;
 			const int prev = m_counter.fetch_add(count, std::memory_order_release);
 			if (prev < 0)
-				Release(std::min(count, -prev));
+				Release((std::min)(count, -prev));
 		}
 
 		/// Returns how long after a Post released it this thread ran again, in GetCPUTicks() units, when it slept; 0

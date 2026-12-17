@@ -396,7 +396,7 @@ void FPU_MUL(int info, int regd, int sreg, int treg, bool acc)
 {
 	u32* endMul = nullptr;
 
-	if (CHECK_FPUMULHACK)
+	if (EmuConfig.Gamefixes.FpuMulHack)
 	{
 		// 	if ((s == 0x3e800000) && (t == 0x40490fdb))
 		// 		return 0x3f490fda; // needed for Tales of Destiny Remake (only in a very specific room late-game)
@@ -424,7 +424,7 @@ void FPU_MUL(int info, int regd, int sreg, int treg, bool acc)
 	ToPS2FPU(sreg, true, treg, acc);
 	xMOVSS(xRegisterSSE(regd), xRegisterSSE(sreg));
 
-	if (CHECK_FPUMULHACK)
+	if (EmuConfig.Gamefixes.FpuMulHack)
 		x86SetJ32(endMul);
 }
 

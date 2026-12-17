@@ -1,3 +1,6 @@
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+#include "../../../GBAStationEX/tools/cores/native/nx_module.h"
+#endif
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "ImGui/SwitchQuickMenu.h"
@@ -1107,6 +1110,50 @@ namespace
 		Publish(true);
 	}
 } // namespace
+
+#ifndef __SWITCH2__
+void WoPlayPS2Action(int action, int slot)
+{
+	if (action == WoExit)
+	{
+		HorizonHost::RequestVMShutdown(false);
+		return;
+	}
+	if (!VMManager::HasValidVM())
+		return;
+	const bool hardcore = Achievements::IsHardcoreModeActive();
+	if (action == WoReset || action == WoRestart)
+		VMManager::RequestReset();
+	if (!hardcore && action == WoSave)
+		VMManager::SaveStateToSlot(slot, false, [](const std::string& e) { woplay_core_log(4, "state", e.c_str()); });
+	if (!hardcore && action == WoLoad)
+	{
+		Error error;
+		if (!VMManager::LoadStateFromSlot(slot, false, &error))
+			woplay_core_log(4, "state", error.GetDescription().c_str());
+	}
+	unsigned mask = 0;
+	const auto serial = VMManager::GetDiscSerial();
+	const auto crc = VMManager::GetDiscCRC();
+	for (int i = 1; i <= VMManager::NUM_SAVE_STATE_SLOTS; ++i)
+		if (VMManager::HasSaveStateInSlot(serial.c_str(), crc, i))
+			mask |= 1u << (i - 1);
+	wo_nx_slots(hardcore ? 0 : VMManager::NUM_SAVE_STATE_SLOTS, mask);
+	u32 unnamed = 0;
+	auto patches = Patch::GetPatchInfo(serial, VMManager::GetCurrentCRC(), true, false, &unnamed);
+	std::vector<WoMenuItem> items;
+	for (const auto& code : patches)
+	{
+		if (hardcore || Patch::IsGloballyToggleablePatch(code))
+			continue;
+		const int index = static_cast<int>(items.size());
+		if (action == WoCheat && index == slot)
+			SetPatchEnabled(code.name, true, !Patch::IsNamedPatchEnabled(code.name, true));
+		items.push_back({code.name.c_str(), Patch::IsNamedPatchEnabled(code.name, true), index});
+	}
+	wo_nx_cheats(items.data(), items.size());
+}
+#endif
 
 void SwitchQuickMenu::Toggle()
 {
