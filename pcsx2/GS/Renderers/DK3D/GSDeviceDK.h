@@ -459,6 +459,12 @@ private:
 	bool m_lsfg_display_used = false;
 	bool m_lsfg_failed = false;
 	bool m_lsfg_high_refresh = false;
+	struct PreparedShaderCacheEntry
+	{
+		std::string directory;
+		bool used_fp16 = false;
+	};
+	PreparedShaderCacheEntry m_lsfg_shader_cache[4]; // indexed by (performance ? 1 : 0) | (fp16 ? 2 : 0)
 	std::string m_lsfg_shader_directory;
 	bool m_lsfg_prepared_fp16 = false;
 	// The shaders are made on the console from Lossless.dll, once per DLL and setting, on a thread of their own.
@@ -469,6 +475,19 @@ private:
 	bool m_lsfg_preparation_performance = true;
 	bool m_lsfg_preparation_fp16 = false;
 	Deko3DLSFG::PreparedShaders m_lsfg_prepared;
+	// Lightweight telemetry window (flushed to emulog.txt every 2s while active).
+	u64 m_lsfg_log_window_ns = 0;
+	u64 m_lsfg_last_reset_log_ns = 0;
+	u32 m_lsfg_log_real = 0;
+	u32 m_lsfg_log_gen = 0;
+	u32 m_lsfg_log_counts[4] = {};
+	u32 m_lsfg_log_resets = 0;
+	u32 m_lsfg_log_hirate = 0;
+	u32 m_lsfg_log_dup = 0;
+	float m_lsfg_log_min_dt_ms = 9999.0f;
+	float m_lsfg_log_max_dt_ms = 0.0f;
+	double m_lsfg_log_present_ms_sum = 0.0;
+	double m_lsfg_log_present_ms_max = 0.0;
 #endif
 #endif
 };

@@ -140,7 +140,10 @@ struct LsfgNxRuntime {
 	}
 
 	VkResult present(VkQueue queue, const VkPresentInfoKHR& info,
-            const float* timestamps, uint32_t generatedCount) {
+            const float* timestamps, uint32_t generatedCount,
+            uint32_t* outGeneratedPresented) {
+        if (outGeneratedPresented)
+            *outGeneratedPresented = 0;
         if (queue != vulkan->queue())
             throw std::runtime_error("present queue differs from borrowed LSFG queue");
         if (info.swapchainCount != 1 || info.pSwapchains[0] != swapchain)
@@ -211,6 +214,7 @@ struct LsfgNxRuntime {
             ++realFrameIndex;
             return firstGenResult;
         }
+        uint32_t presentedGen = 1u;
 
         // Present any additional generated frames (indices 1..activeCount-1) for 3x / 4x / adaptive.
         for (uint32_t g = 1u; g < activeCount; ++g) {
@@ -237,10 +241,15 @@ struct LsfgNxRuntime {
             const VkResult genRes = presentGenerated(
                 queue, info, genImageIndex, slot.generated.at(g).handle());
             if (genRes != VK_SUCCESS && genRes != VK_SUBOPTIMAL_KHR) {
+                if (outGeneratedPresented)
+                    *outGeneratedPresented = presentedGen;
                 ++realFrameIndex;
                 return genRes;
             }
+            ++presentedGen;
         }
+        if (outGeneratedPresented)
+            *outGeneratedPresented = presentedGen;
 
         const uint32_t finalSlotIdx = activeCount - 1u;
         uint32_t restoredImageIndex{};
@@ -414,7 +423,9 @@ extern "C" void lsfg_nx_reset_history(LsfgNxRuntime *runtime) {
 extern "C" bool lsfg_nx_present(LsfgNxRuntime *runtime, VkQueue queue,
         const VkPresentInfoKHR *presentInfo,
         const float *timestamps, uint32_t generatedCount,
-        VkResult *result) {
+        uint32_t *outGeneratedPresented, VkResult *result) {
+    if (outGeneratedPresented)
+        *outGeneratedPresented = 0;
     if (!runtime || !presentInfo || !result ||
             presentInfo->swapchainCount != 1 || !presentInfo->pSwapchains ||
             !presentInfo->pImageIndices ||
@@ -422,7 +433,7 @@ extern "C" bool lsfg_nx_present(LsfgNxRuntime *runtime, VkQueue queue,
         return false;
 
     try {
-        *result = runtime->present(queue, *presentInfo, timestamps, generatedCount);
+        *result = runtime->present(queue, *presentInfo, timestamps, generatedCount, outGeneratedPresented);
         return true;
     } catch (...) {
     }

@@ -36,6 +36,7 @@ namespace
 	std::atomic_uint32_t s_multiplier{2};
 	std::atomic_uint32_t s_target_fps{0};
 	std::atomic_bool s_fp16{false};
+	std::atomic_uint32_t s_last_generated_count{0};
 
 	// Open MAKO post-processing (independent of Lossless.dll / FrameGeneration).
 	std::atomic_bool s_mako_scaler{false};
@@ -202,6 +203,16 @@ void SwitchLSFG_SetStatus(bool available, bool high_rate, bool preparing)
 	// Frame generation that cannot run is off again, so the quick menu does not show it on.
 	if (!available && s_session_override.load(std::memory_order_acquire) == 1)
 		s_session_override.store(0, std::memory_order_release);
+}
+
+void SwitchLSFG_SetLastGeneratedCount(uint32_t count)
+{
+	s_last_generated_count.store(count, std::memory_order_release);
+}
+
+uint32_t SwitchLSFG_TakeLastGeneratedCount()
+{
+	return s_last_generated_count.exchange(0, std::memory_order_acq_rel);
 }
 
 bool SwitchLSFG_IsPrepared()

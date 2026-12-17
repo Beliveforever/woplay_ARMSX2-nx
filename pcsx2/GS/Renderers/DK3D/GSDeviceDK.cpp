@@ -2135,6 +2135,7 @@ void GSDeviceDK::UpdateFrameGeneration()
 	config.generatedFrames = SwitchLSFGScheduler::RequiredGeneratedCapacity(sched_cfg);
 	config.useFp16 = m_lsfg_prepared_fp16;
 
+	const u32 shader_slot = (config.performance ? 1u : 0u) | (state.fp16 ? 2u : 0u);
 	const bool shader_opts_changed =
 		(config.performance != m_lsfg_config.performance) || (state.fp16 != m_lsfg_state.fp16);
 	const bool changed = shader_opts_changed ||
@@ -2149,16 +2150,17 @@ void GSDeviceDK::UpdateFrameGeneration()
 		m_lsfg_scheduler.Reset();
 		m_lsfg_failed = false;
 	}
-	if (shader_opts_changed || !state.enabled)
+	if (shader_opts_changed)
 	{
-		// The worker stops between modules; its result is dropped when it ends (no wait on this thread).
-		if (m_lsfg_preparing)
-			m_lsfg_preparation_cancel.store(true, std::memory_order_release);
-		if (shader_opts_changed)
+		// Cancel any in-flight prepare for a different variant; if the newly selected variant is
+		// already in our session cache we restore it immediately below with zero wait.
+		if (m_lsfg_preparing &&
+			(m_lsfg_preparation_performance != config.performance || m_lsfg_preparation_fp16 != state.fp16))
 		{
-			m_lsfg_shader_directory.clear();
-			m_lsfg_prepared_fp16 = false;
+			m_lsfg_preparation_cancel.store(true, std::memory_order_release);
 		}
+		m_lsfg_shader_directory.clear();
+		m_lsfg_prepared_fp16 = false;
 	}
 	m_lsfg_config = config;
 	m_lsfg_state = state;
@@ -2175,32 +2177,42 @@ void GSDeviceDK::UpdateFrameGeneration()
 	{
 		m_lsfg_preparation_thread.Join();
 		m_lsfg_preparing = false;
-		if (!m_lsfg_prepared.cancelled && m_lsfg_preparation_performance == config.performance &&
-			m_lsfg_preparation_fp16 == state.fp16)
+		if (!m_lsfg_prepared.cancelled)
 		{
 			if (m_lsfg_prepared.error.empty())
 			{
-				m_lsfg_shader_directory = std::move(m_lsfg_prepared.directory);
-				m_lsfg_prepared_fp16 = m_lsfg_prepared.usedFp16;
-				m_lsfg_config.useFp16 = m_lsfg_prepared_fp16;
-				Console.WriteLn("LSFG: shaders ready in %s (%s)", m_lsfg_shader_directory.c_str(),
-					m_lsfg_prepared_fp16 ? "fp16" : "fp32");
+				const u32 finished_slot =
+					(m_lsfg_preparation_performance ? 1u : 0u) | (m_lsfg_preparation_fp16 ? 2u : 0u);
+				m_lsfg_shader_cache[finished_slot].directory = std::move(m_lsfg_prepared.directory);
+				m_lsfg_shader_cache[finished_slot].used_fp16 = m_lsfg_prepared.usedFp16;
+				Console.WriteLn("LSFG: shaders ready in %s (%s, cache %s, dll+sha256=%ums, %s=%ums)",
+					m_lsfg_shader_cache[finished_slot].directory.c_str(),
+					m_lsfg_prepared.usedFp16 ? "fp16" : "fp32",
+					m_lsfg_prepared.cacheHit ? "HIT" : "MISS", m_lsfg_prepared.readHashMs,
+					m_lsfg_prepared.cacheHit ? "load" : "compile", m_lsfg_prepared.prepareMs);
 			}
-			else if (state.enabled)
+			else if (state.enabled && m_lsfg_preparation_performance == config.performance &&
+					 m_lsfg_preparation_fp16 == state.fp16)
 			{
 				m_lsfg_failed = true;
 				Console.Error("LSFG: shader preparation failed: %s", m_lsfg_prepared.error.c_str());
 			}
 		}
 	}
-	if (!state.enabled || m_lsfg_failed)
+
+	// Restore instantly from the in-memory session cache if this (performance, fp16) variant was already prepared.
+	if (m_lsfg_shader_directory.empty() && !m_lsfg_shader_cache[shader_slot].directory.empty())
 	{
-		SwitchLSFG_SetStatus(!m_lsfg_failed, false, m_lsfg_preparing);
-		return;
+		m_lsfg_shader_directory = m_lsfg_shader_cache[shader_slot].directory;
+		m_lsfg_prepared_fp16 = m_lsfg_shader_cache[shader_slot].used_fp16;
+		m_lsfg_config.useFp16 = m_lsfg_prepared_fp16;
 	}
 
-	// Lossless.dll's shaders are compiled for drako3d (deko3d on the Switch) once, then read from the cache.
-	if (!m_lsfg_preparing && m_lsfg_shader_directory.empty())
+	// Pre-warm shaders in the background as soon as LSFG is prepared in the launcher (e.g. during
+	// BIOS / title screen) so toggling LSFG on in the Quick Menu activates immediately without a
+	// "Preparing" delay.
+	if (!m_lsfg_preparing && m_lsfg_shader_directory.empty() && !m_lsfg_failed &&
+		(state.enabled || SwitchLSFG_IsPrepared()))
 	{
 		m_lsfg_preparing = true;
 		m_lsfg_preparation_performance = config.performance;
@@ -2216,6 +2228,13 @@ void GSDeviceDK::UpdateFrameGeneration()
 		});
 	}
 
+	const bool ui_preparing = state.enabled && m_lsfg_shader_directory.empty() && m_lsfg_preparing;
+	if (!state.enabled || m_lsfg_failed)
+	{
+		SwitchLSFG_SetStatus(!m_lsfg_failed, false, ui_preparing);
+		return;
+	}
+
 	// Docked with the 120 Hz option, a 50/60 FPS game moves the output to 1440p: wait until the game is measured and the
 	// window has the size it keeps, rather than make a generator for a size that is then replaced.
 	u32 window_width = 0, window_height = 0;
@@ -2225,7 +2244,7 @@ void GSDeviceDK::UpdateFrameGeneration()
 	const bool measuring = state.high_refresh && DisplayRefreshRate() < 120 && !low_rate_measured;
 	if (!m_lsfg_generator && (resizing || measuring))
 	{
-		SwitchLSFG_SetStatus(true, false, m_lsfg_preparing);
+		SwitchLSFG_SetStatus(true, false, ui_preparing);
 		return;
 	}
 
@@ -2241,6 +2260,7 @@ void GSDeviceDK::UpdateFrameGeneration()
 		// (the generator is only destroyed once the queue is idle)
 		services.retire = [](dk::UniqueMemBlock) {};
 		services.log = [](const std::string& message) { Console.WriteLn("%s", message.c_str()); };
+		const u64 gen_create_start = MonotonicNs();
 		m_lsfg_generator = Deko3DLSFG::CreateFrameGenerator(std::move(services), m_lsfg_config, m_lsfg_shader_directory,
 			static_cast<u32>(m_present_width), static_cast<u32>(m_present_height));
 
@@ -2250,8 +2270,15 @@ void GSDeviceDK::UpdateFrameGeneration()
 			m_lsfg_failed = true;
 			Console.Error("LSFG: the frame generator could not be created at %dx%d", m_present_width, m_present_height);
 		}
+		else
+		{
+			const double create_ms = static_cast<double>(MonotonicNs() - gen_create_start) * 1e-6;
+			Console.WriteLn("LSFG: generator created in %.1f ms (%dx%d, cap %ux, mode %s)",
+				create_ms, m_present_width, m_present_height, m_lsfg_config.generatedFrames + 1u,
+				m_lsfg_state.mode == SwitchLSFGMode::Fixed ? "fixed" : "adaptive");
+		}
 	}
-	SwitchLSFG_SetStatus(!m_lsfg_failed, false, m_lsfg_preparing);
+	SwitchLSFG_SetStatus(!m_lsfg_failed, false, ui_preparing);
 }
 
 void GSDeviceDK::UpdateFrameGenerationDisplay()
@@ -2309,13 +2336,26 @@ bool GSDeviceDK::PresentFrameGenerationImage(const DkImage& image, bool last)
 void GSDeviceDK::SubmitGeneratedFrame()
 {
 	m_lsfg_display_used = false;
+	const u64 now_ns = MonotonicNs();
 	const DkImage* const real_image = m_lsfg_input ? m_lsfg_input : (m_lsfg_generator ? m_lsfg_generator->InputImage() : nullptr);
 	m_lsfg_input = nullptr;
 	const SwitchLSFGFramePlan plan = m_lsfg_scheduler.Evaluate(
-		static_cast<double>(MonotonicNs()) * 1e-9, m_lsfg_state.active && m_lsfg_generator != nullptr,
+		static_cast<double>(now_ns) * 1e-9, m_lsfg_state.active && m_lsfg_generator != nullptr,
 		m_present_has_new_frame, m_lsfg_state.speed_control_state, false);
 	if (plan.resetHistory && m_lsfg_generator)
+	{
 		m_lsfg_generator->Reset();
+		if (m_lsfg_state.active)
+		{
+			++m_lsfg_log_resets;
+			if (now_ns - m_lsfg_last_reset_log_ns >= 500'000'000ULL)
+			{
+				m_lsfg_last_reset_log_ns = now_ns;
+				Console.WriteLn("LSFG [DK3D]: history reset (%s, raw=%.1fms, prev=%.1ffps)",
+					plan.resetReason ? plan.resetReason : "unknown", plan.rawIntervalMs, plan.smoothedSourceFps);
+			}
+		}
+	}
 	uint32_t generated_count = 0;
 	// Only a present that carries a new game frame updates history / generates interpolated output.
 	if (plan.updateHistory && m_lsfg_generator && real_image && m_present_has_new_frame)
@@ -2326,21 +2366,29 @@ void GSDeviceDK::SubmitGeneratedFrame()
 		// (the generator bound its own shaders, descriptors and images)
 		InvalidateHWStateCache();
 	}
-	SwitchLSFG_SetStatus(!m_lsfg_failed, plan.highRatePassthrough, m_lsfg_preparing);
+	SwitchLSFG_SetStatus(!m_lsfg_failed, plan.highRatePassthrough, m_lsfg_shader_directory.empty() && m_lsfg_preparing);
 #ifdef __SWITCH2__
 	nx2DisplayApply(generated_count > 0u || m_vsync_mode != GSVSyncMode::Disabled ? 1 : 0);
 
 	// (the guest gets the real frame only)
 	const int guest_slot = real_image ? RecordGuestCopy(*real_image) : -1;
 #endif
+	const u64 present_start = MonotonicNs();
 	bool presented = true;
+	uint32_t generated_presented = 0;
 	for (uint32_t i = 0; i < generated_count && presented; ++i)
 	{
 		const DkImage* const gen_img = m_lsfg_generator->GeneratedImage(i);
 		if (gen_img)
+		{
 			presented = PresentFrameGenerationImage(*gen_img, false);
+			if (presented)
+				++generated_presented;
+		}
 	}
+	SwitchLSFG_SetLastGeneratedCount(generated_presented);
 	presented = presented && real_image && PresentFrameGenerationImage(*real_image, true);
+	const double present_ms = static_cast<double>(MonotonicNs() - present_start) * 1e-6;
 	if (!presented)
 	{
 		// No image to present to (or a fault): the frame's work still goes to the GPU.
@@ -2350,6 +2398,65 @@ void GSDeviceDK::SubmitGeneratedFrame()
 #ifdef __SWITCH2__
 	PresentGuestCopy(guest_slot);
 #endif
+
+	// Periodic 2-second telemetry log while active (helps diagnose pacing/frame drops on hardware).
+	if (m_lsfg_state.active)
+	{
+		if (m_lsfg_log_window_ns == 0)
+			m_lsfg_log_window_ns = now_ns;
+		if (!m_present_has_new_frame)
+			++m_lsfg_log_dup;
+		else
+		{
+			++m_lsfg_log_real;
+			m_lsfg_log_gen += generated_presented;
+			m_lsfg_log_counts[std::min(generated_presented, 3u)]++;
+			if (plan.rawIntervalMs > 0.0f)
+			{
+				m_lsfg_log_min_dt_ms = std::min(m_lsfg_log_min_dt_ms, plan.rawIntervalMs);
+				m_lsfg_log_max_dt_ms = std::max(m_lsfg_log_max_dt_ms, plan.rawIntervalMs);
+			}
+		}
+		if (plan.highRatePassthrough)
+			++m_lsfg_log_hirate;
+		m_lsfg_log_present_ms_sum += present_ms;
+		m_lsfg_log_present_ms_max = std::max(m_lsfg_log_present_ms_max, present_ms);
+
+		const u64 elapsed_ns = now_ns - m_lsfg_log_window_ns;
+		if (elapsed_ns >= 2'000'000'000ULL)
+		{
+			const double sec = static_cast<double>(elapsed_ns) * 1e-9;
+			const double real_fps = static_cast<double>(m_lsfg_log_real) / sec;
+			const double out_fps = static_cast<double>(m_lsfg_log_real + m_lsfg_log_gen) / sec;
+			const u32 total_presents = std::max(1u, m_lsfg_log_real + m_lsfg_log_dup);
+			const double avg_present_ms = m_lsfg_log_present_ms_sum / static_cast<double>(total_presents);
+			Console.WriteLn(
+				"LSFG [DK3D] %.1fs: mode=%s real=%u (%.1f fps, dt=%.1f..%.1fms) gen=%u (c0=%u c1=%u c2=%u c3=%u) "
+				"out=%.1f fps | resets=%u hiRate=%u dup=%u | present=%.1fms (max=%.1fms)",
+				sec, m_lsfg_state.mode == SwitchLSFGMode::Fixed ? "fixed" : "adaptive",
+				m_lsfg_log_real, real_fps,
+				m_lsfg_log_real ? m_lsfg_log_min_dt_ms : 0.0f, m_lsfg_log_max_dt_ms,
+				m_lsfg_log_gen, m_lsfg_log_counts[0], m_lsfg_log_counts[1], m_lsfg_log_counts[2], m_lsfg_log_counts[3],
+				out_fps, m_lsfg_log_resets, m_lsfg_log_hirate, m_lsfg_log_dup,
+				avg_present_ms, m_lsfg_log_present_ms_max);
+			m_lsfg_log_window_ns = now_ns;
+			m_lsfg_log_real = 0;
+			m_lsfg_log_gen = 0;
+			for (u32& c : m_lsfg_log_counts)
+				c = 0;
+			m_lsfg_log_resets = 0;
+			m_lsfg_log_hirate = 0;
+			m_lsfg_log_dup = 0;
+			m_lsfg_log_min_dt_ms = 9999.0f;
+			m_lsfg_log_max_dt_ms = 0.0f;
+			m_lsfg_log_present_ms_sum = 0.0;
+			m_lsfg_log_present_ms_max = 0.0;
+		}
+	}
+	else
+	{
+		m_lsfg_log_window_ns = 0;
+	}
 	m_present_slot = -1;
 	m_frame_active = false;
 }

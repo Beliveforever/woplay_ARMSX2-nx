@@ -250,15 +250,21 @@ void Horizon::SaltyNX::Stop()
 	s_running = false;
 }
 
-void Horizon::SaltyNX::Frame(u32 width, u32 height, u8 api)
+void Horizon::SaltyNX::Frame(u32 width, u32 height, u8 api, u32 count)
 {
+	const u32 frames = std::max(count, 1u);
 	const u64 now = armGetSystemTick();
 	const u64 previous = s_previous_tick.exchange(now, std::memory_order_relaxed);
-	const u64 index = s_frame_count.fetch_add(1, std::memory_order_acq_rel);
+	const u64 base_index = s_frame_count.fetch_add(frames, std::memory_order_acq_rel);
 	if (previous && now > previous)
 	{
-		s_frame_ticks[index % s_frame_ticks.size()].store(
-			static_cast<u32>(std::min<u64>(now - previous, UINT32_MAX)), std::memory_order_relaxed);
+		const u64 delta = now - previous;
+		const u32 per_frame = static_cast<u32>(std::clamp<u64>(delta / frames, 1u, UINT32_MAX));
+		for (u32 i = 0; i < frames; ++i)
+		{
+			s_frame_ticks[(base_index + i) % s_frame_ticks.size()].store(
+				per_frame, std::memory_order_relaxed);
+		}
 	}
 	if (width && height)
 		s_resolution.store(std::min(width, 65535u) | (std::min(height, 65535u) << 16), std::memory_order_relaxed);

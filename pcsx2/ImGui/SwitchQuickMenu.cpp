@@ -1286,6 +1286,23 @@ void SwitchQuickMenu::Render()
 	if (!IsOpen())
 		return;
 
+	// Refresh live status text (e.g. "Preparing" -> "Adaptive" / "Fixed 2x") without waiting for a button press.
+	static bool s_last_lsfg_preparing = false;
+	static std::atomic_bool s_lsfg_refresh_pending{false};
+	const bool lsfg_preparing = SwitchLSFG_IsPreparing();
+	if (lsfg_preparing != s_last_lsfg_preparing)
+	{
+		s_last_lsfg_preparing = lsfg_preparing;
+		if (!s_lsfg_refresh_pending.exchange(true, std::memory_order_acq_rel))
+		{
+			Host::RunOnCPUThread([]() {
+				s_lsfg_refresh_pending.store(false, std::memory_order_release);
+				if (SwitchQuickMenu::IsOpen())
+					Publish();
+			});
+		}
+	}
+
 	std::shared_ptr<const View> view;
 	{
 		const std::lock_guard lock(s_display_mutex);

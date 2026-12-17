@@ -28,6 +28,8 @@ struct SwitchLSFGFramePlan
 	bool updateHistory = false;
 	uint32_t effectiveTargetHz = 60;
 	float smoothedSourceFps = 0.0f;
+	float rawIntervalMs = 0.0f;
+	const char* resetReason = nullptr;
 };
 
 struct SwitchLSFGSchedulerConfig
@@ -96,13 +98,16 @@ private:
 	double m_smoothedIntervalSec = 0.0;
 	uint32_t m_validIntervals = 0;
 	uint32_t m_historyFrames = 0;
+	uint32_t m_consecutiveOutliers = 0;
+	int8_t m_outlierDirection = 0; // -1 = faster than smoothed, +1 = slower than smoothed
 
 	// Hysteresis state for native/high-rate passthrough
 	bool m_highRateSource = false;
 	uint32_t m_highRateVotes = 0;
 	uint32_t m_lowRateVotes = 0;
 
-	// Fractional generated-frame credit accumulator for Adaptive mode
+	// Adaptive integer-cadence lock & fractional generated-frame credit accumulator
+	uint32_t m_snappedMultiplier = 0;
 	double m_phaseSec = 0.0;
 	bool m_phaseInitialized = false;
 };

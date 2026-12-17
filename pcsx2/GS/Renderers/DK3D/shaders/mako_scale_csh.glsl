@@ -20,31 +20,22 @@ layout(std140, binding = 0) uniform cb0
 layout(binding = 0) uniform sampler2D imgSrc;
 layout(binding = 0, rgba8) uniform writeonly image2D imgDst;
 
-float makoCubicWeight(float x, float b, float c) {
-    float ax = abs(x);
-    float ax2 = ax * ax;
-    float ax3 = ax2 * ax;
-    if (ax < 1.0) {
-        return ((12.0 - 9.0 * b - 6.0 * c) * ax3 +
-                (-18.0 + 12.0 * b + 6.0 * c) * ax2 +
-                (6.0 - 2.0 * b)) / 6.0;
-    }
-    if (ax < 2.0) {
-        return ((-b - 6.0 * c) * ax3 +
-                (6.0 * b + 30.0 * c) * ax2 +
-                (-12.0 * b - 48.0 * c) * ax +
-                (8.0 * b + 24.0 * c)) / 6.0;
-    }
-    return 0.0;
+float makoLuma(vec3 color) {
+    return dot(color, vec3(0.2126, 0.7152, 0.0722));
 }
 
-vec4 makoCubicWeights(float frac, float b, float c) {
-    vec4 weights = vec4(
-        makoCubicWeight(1.0 + frac, b, c),
-        makoCubicWeight(frac, b, c),
-        makoCubicWeight(1.0 - frac, b, c),
-        makoCubicWeight(2.0 - frac, b, c));
-    return weights / max(dot(weights, vec4(1.0)), 1e-6);
+vec4 sharpenedCubicWeights(float fraction) {
+    float f2 = fraction * fraction;
+    float f3 = f2 * fraction;
+    // Upstream MAKO spatial_scaling.comp uses tension 0.8 (crisper than Catmull-Rom 0.5)
+    // paired with local min/max clamping and contrast-aware anti-ringing.
+    const float reconstructionTension = 0.8;
+    return vec4(
+        reconstructionTension * (-fraction + 2.0 * f2 - f3),
+        1.0 + (reconstructionTension - 3.0) * f2 + (2.0 - reconstructionTension) * f3,
+        reconstructionTension * fraction + (3.0 - 2.0 * reconstructionTension) * f2 + (reconstructionTension - 2.0) * f3,
+        reconstructionTension * (-f2 + f3)
+    );
 }
 
 void main() {
@@ -64,11 +55,8 @@ void main() {
     vec2 base = floor(srcPos);
     vec2 frac = clamp(srcPos - base, vec2(0.0), vec2(1.0));
 
-    float sharp = clamp(sharpness, 0.0, 1.0);
-    float b = mix(0.30, 0.08, sharp);
-    float c = mix(0.45, 0.72, sharp);
-    vec4 wx = makoCubicWeights(frac.x, b, c);
-    vec4 wy = makoCubicWeights(frac.y, b, c);
+    vec4 wx = sharpenedCubicWeights(frac.x);
+    vec4 wy = sharpenedCubicWeights(frac.y);
 
     float xWeight[3];
     float xCoord[3];
@@ -90,14 +78,14 @@ void main() {
     yWeight[2] = wy.w;
     yCoord[2] = base.y + 2.0;
 
-    vec4 cubic = vec4(0.0);
+    vec4 reconstructed = vec4(0.0);
     for (int j = 0; j < 3; ++j) {
         vec4 row = vec4(0.0);
         for (int i = 0; i < 3; ++i) {
             vec2 uv = clamp((vec2(xCoord[i], yCoord[j]) + vec2(0.5)) / texSize, uvMin, uvMax);
             row += textureLod(imgSrc, uv, 0.0) * xWeight[i];
         }
-        cubic += row * yWeight[j];
+        reconstructed += row * yWeight[j];
     }
 
     ivec2 c00 = clamp(ivec2(base), srcOffset, srcOffset + srcSize - ivec2(1));
@@ -105,25 +93,41 @@ void main() {
     ivec2 c01 = clamp(ivec2(base) + ivec2(0, 1), srcOffset, srcOffset + srcSize - ivec2(1));
     ivec2 c11 = clamp(ivec2(base) + ivec2(1, 1), srcOffset, srcOffset + srcSize - ivec2(1));
 
-    vec4 s00 = texelFetch(imgSrc, c00, 0);
-    vec4 s10 = texelFetch(imgSrc, c10, 0);
-    vec4 s01 = texelFetch(imgSrc, c01, 0);
-    vec4 s11 = texelFetch(imgSrc, c11, 0);
+    vec4 center00 = texelFetch(imgSrc, c00, 0);
+    vec4 center10 = texelFetch(imgSrc, c10, 0);
+    vec4 center01 = texelFetch(imgSrc, c01, 0);
+    vec4 center11 = texelFetch(imgSrc, c11, 0);
 
-    vec4 localMin = min(min(s00, s10), min(s01, s11));
-    vec4 localMax = max(max(s00, s10), max(s01, s11));
-    vec4 bilinear = mix(mix(s00, s10, frac.x), mix(s01, s11, frac.x), frac.y);
+    vec4 bilinear = mix(mix(center00, center10, frac.x), mix(center01, center11, frac.x), frac.y);
+    vec4 localMinimum = min(min(center00, center10), min(center01, center11));
+    vec4 localMaximum = max(max(center00, center10), max(center01, center11));
+    reconstructed = clamp(reconstructed, localMinimum, localMaximum);
 
-    vec4 clampedCubic = clamp(cubic, localMin, localMax);
-    vec4 contrast = max(localMax - localMin, vec4(0.0));
-    vec4 overshootAllowance = contrast * mix(0.04, 0.14, sharp);
-    vec4 antiRinged = clamp(cubic, localMin - overshootAllowance, localMax + overshootAllowance);
-    vec4 result = mix(clampedCubic, antiRinged, 0.65);
+    float l00 = makoLuma(center00.rgb);
+    float l10 = makoLuma(center10.rgb);
+    float l01 = makoLuma(center01.rgb);
+    float l11 = makoLuma(center11.rgb);
+    float minimumLuma = min(min(l00, l10), min(l01, l11));
+    float maximumLuma = max(max(l00, l10), max(l01, l11));
+    float contrast = maximumLuma - minimumLuma;
+    float ringingRisk = smoothstep(0.06, 0.30, contrast);
+    vec3 baseColor = mix(reconstructed.rgb, bilinear.rgb, ringingRisk * 0.22);
 
-    float detailStrength = mix(0.06, 0.24, sharp);
-    vec4 detail = result - bilinear;
-    vec4 detailLimit = contrast * mix(0.10, 0.28, sharp) + vec4(0.01);
-    result += clamp(detail * detailStrength, -detailLimit, detailLimit);
+    vec3 localAverage = 0.25 * (center00.rgb + center10.rgb + center01.rgb + center11.rgb);
+    float horizontalEdge = abs(l10 - l00) + abs(l11 - l01);
+    float verticalEdge = abs(l01 - l00) + abs(l11 - l10);
+    float edgeDirectionConfidence = abs(horizontalEdge - verticalEdge) /
+        (horizontalEdge + verticalEdge + 0.0001);
 
-    imageStore(imgDst, dstCoord, clamp(result, vec4(0.0), vec4(1.0)));
+    const float sharpeningBaseline = 3.0;
+    float sharp = clamp(sharpness, 0.0, 1.0);
+    float sharpeningGain = sharpeningBaseline * sharp *
+        mix(0.18, 0.32, edgeDirectionConfidence) *
+        mix(1.0, 0.55, ringingRisk);
+    vec3 sharpened = baseColor + (baseColor - localAverage) * sharpeningGain;
+
+    vec3 envelope = vec3(sharpeningBaseline * (0.02 + contrast * 0.08));
+    sharpened = clamp(sharpened, localMinimum.rgb - envelope, localMaximum.rgb + envelope);
+
+    imageStore(imgDst, dstCoord, vec4(clamp(sharpened, vec3(0.0), vec3(1.0)), clamp(reconstructed.a, 0.0, 1.0)));
 }

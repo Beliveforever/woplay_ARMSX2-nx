@@ -66,6 +66,11 @@ SwitchMakoPostConfig SwitchLSFG_GetMakoPostConfig();
 // own (native-rate passthrough), and whether the Deko3D/Drako3D shaders are still being prepared.
 void SwitchLSFG_SetStatus(bool available, bool high_rate, bool preparing = false);
 
+// Tracks how many generated frames were actually presented during the most recent EndPresentFrame
+// (used on Switch 1 so SaltyNX reports real + generated output FPS accurately).
+void SwitchLSFG_SetLastGeneratedCount(uint32_t count);
+uint32_t SwitchLSFG_TakeLastGeneratedCount();
+
 bool SwitchLSFG_IsPrepared();
 bool SwitchLSFG_IsInstalled();
 bool SwitchLSFG_IsAvailable();

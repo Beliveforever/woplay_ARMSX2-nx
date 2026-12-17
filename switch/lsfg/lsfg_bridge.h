@@ -40,7 +40,7 @@ void lsfg_nx_reset_history(LsfgNxRuntime *runtime);
 bool lsfg_nx_present(LsfgNxRuntime *runtime, VkQueue queue,
                      const VkPresentInfoKHR *present_info,
                      const float *timestamps, uint32_t generated_count,
-                     VkResult *result);
+                     uint32_t *out_generated_presented, VkResult *result);
 
 #ifdef __cplusplus
 }

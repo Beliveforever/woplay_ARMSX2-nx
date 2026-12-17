@@ -28,6 +28,7 @@ PreparedShaders PrepareShaders(bool performance, bool requestFp16, const std::at
 			result.cancelled = true;
 			return result;
 		}
+		const auto t0 = std::chrono::steady_clock::now();
 		std::ifstream file(dll, std::ios::binary | std::ios::ate);
 		const auto size = file ? file.tellg() : std::streampos(-1);
 		if (size <= 0 || size > 512 * 1024 * 1024) {
@@ -41,9 +42,13 @@ PreparedShaders PrepareShaders(bool performance, bool requestFp16, const std::at
 			return result;
 		}
 		const auto digest = lsfg::sha256(image);
+		const auto t1 = std::chrono::steady_clock::now();
+		result.readHashMs = static_cast<uint32_t>(
+			std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count());
 
 		auto tryPrecision = [&](lsfg::shaders::Precision shaderPrecision, lsfg::cache::Precision cachePrecision,
-								std::string &outDir, std::string &outErr) -> bool {
+								std::string &outDir, std::string &outErr, bool &outCacheHit) -> bool {
+			outCacheHit = false;
 			lsfg::prepare::Options options;
 			options.precision = shaderPrecision;
 			options.graph.performance = performance;
@@ -57,6 +62,7 @@ PreparedShaders PrepareShaders(bool performance, bool requestFp16, const std::at
 				cached.header.dll_size == image.size() && cached.header.shader_precision == (uint32_t)cachePrecision &&
 				lsfg::cache::pack_options(cachePrecision, lsfg::cache::configuration(cached.header)) ==
 					lsfg::cache::pack_options(cachePrecision, options.graph)) {
+				outCacheHit = true;
 				return true;
 			}
 			lsfg::prepare::Result prepared;
@@ -89,9 +95,13 @@ PreparedShaders PrepareShaders(bool performance, bool requestFp16, const std::at
 #ifdef __SWITCH2__
 		if (requestFp16) {
 			std::string fp16Dir, fp16Err;
-			if (tryPrecision(lsfg::shaders::Precision::low, lsfg::cache::Precision::low, fp16Dir, fp16Err)) {
+			bool hit = false;
+			if (tryPrecision(lsfg::shaders::Precision::low, lsfg::cache::Precision::low, fp16Dir, fp16Err, hit)) {
 				result.directory = std::move(fp16Dir);
 				result.usedFp16 = true;
+				result.cacheHit = hit;
+				result.prepareMs = static_cast<uint32_t>(
+					std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1).count());
 				result.cancelled = cancel;
 				return result;
 			}
@@ -105,9 +115,13 @@ PreparedShaders PrepareShaders(bool performance, bool requestFp16, const std::at
 #endif
 
 		std::string fp32Dir, fp32Err;
-		if (tryPrecision(lsfg::shaders::Precision::high, lsfg::cache::Precision::high, fp32Dir, fp32Err)) {
+		bool hit = false;
+		if (tryPrecision(lsfg::shaders::Precision::high, lsfg::cache::Precision::high, fp32Dir, fp32Err, hit)) {
 			result.directory = std::move(fp32Dir);
 			result.usedFp16 = false;
+			result.cacheHit = hit;
+			result.prepareMs = static_cast<uint32_t>(
+				std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1).count());
 			result.cancelled = cancel;
 			return result;
 		}
