@@ -183,16 +183,16 @@ inline constexpr Choice C_dns[] = {{"Manual","Manual"}, {"Automatic","Auto"}, {"
 inline constexpr Choice C_flow[] = {{"Quarter resolution","0.25"}, {"Half resolution","0.5"}, {"Full resolution","1"}};
 inline constexpr Choice C_fg_mode[] = {
   {"Adaptive","adaptive"},
-  {"Fixed (2x-4x)","fixed"},
+  {"Fixed","fixed"},
 };
 inline constexpr Choice C_fg_mult[] = {{"2x","2"}, {"3x","3"}, {"4x","4"}};
 #ifdef __SWITCH2__
 inline constexpr Choice C_fg_target[] = {
-  {"Auto (Display)","0"}, {"50 FPS (PAL)","50"}, {"60 FPS","60"}, {"90 FPS","90"}, {"120 FPS","120"},
+  {"Auto","0"}, {"60 FPS","60"}, {"90 FPS","90"}, {"120 FPS","120"},
 };
 #else
 inline constexpr Choice C_fg_target[] = {
-  {"Auto (60 Hz)","0"}, {"50 FPS (PAL)","50"}, {"60 FPS","60"},
+  {"Auto","0"}, {"60 FPS","60"},
 };
 #endif
 inline constexpr Choice C_launcherLanguage[] = {

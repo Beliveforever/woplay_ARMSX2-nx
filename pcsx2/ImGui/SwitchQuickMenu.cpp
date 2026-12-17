@@ -1040,6 +1040,7 @@ namespace
 		rows.push_back(FrameGenerationToggleRow());
 
 		const SwitchLSFGMode current_mode = SwitchLSFG_GetMode();
+		const SwitchMakoPostConfig mako = SwitchLSFG_GetMakoPostConfig();
 		const Screen& settings = g_screens[SCR_FRAMEGEN];
 		for (int i = 0; i < settings.n; ++i)
 		{
@@ -1048,19 +1049,19 @@ namespace
 				continue;
 
 			const std::string_view key(option.key);
+			const bool is_lsfg_opt = option.gateKey && std::string_view(option.gateKey) == FRAMEGEN_KEY;
+			if (is_lsfg_opt && !lsfg_prepared)
+				continue;
 			// Hide Multiplier in Adaptive mode, and hide Adaptive target FPS in Fixed mode.
 			if (key == FRAMEGEN_MULTIPLIER_KEY && current_mode == SwitchLSFGMode::Adaptive)
 				continue;
 			if (key == FRAMEGEN_TARGET_FPS_KEY && current_mode == SwitchLSFGMode::Fixed)
 				continue;
+			if (key == MAKO_SHARPNESS_KEY && !mako.scaler_enabled)
+				continue;
 
 			Row row = OptionRow(option);
-			const bool is_lsfg_opt = option.gateKey && std::string_view(option.gateKey) == FRAMEGEN_KEY;
-			if (is_lsfg_opt && !lsfg_prepared)
-			{
-				row.disabled = true;
-			}
-			else if (!is_lsfg_opt && !supported_api)
+			if (!is_lsfg_opt && !supported_api)
 			{
 				// MAKO Scaler / SMAA require Deko3D, Drako3D, or Vulkan.
 				row.disabled = true;

@@ -4191,9 +4191,16 @@ static void optActivate(const Opt &o,const SDL_FRect &row) {
 static int s_setSel[2][SCR_COUNT]{};
 static bool optVisible(const Opt &o) {
   if(!o.key) return true;
+  const bool lsfgOn=strcmp(iniGet(FRAMEGEN_KEY,"false"),"true")==0;
   const bool fixedMode=strcmp(iniGet(FRAMEGEN_MODE_KEY,"adaptive"),"fixed")==0;
-  if(!strcmp(o.key,FRAMEGEN_MULTIPLIER_KEY)) return fixedMode;
-  if(!strcmp(o.key,FRAMEGEN_TARGET_FPS_KEY)) return !fixedMode;
+  const bool makoScalerOn=strcmp(iniGet(MAKO_SCALER_KEY,"false"),"true")==0;
+  if(!strcmp(o.key,FRAMEGEN_MODE_KEY)||!strcmp(o.key,FRAMEGEN_FLOW_KEY)||
+     !strcmp(o.key,FRAMEGEN_PERFORMANCE_KEY)||!strcmp(o.key,FRAMEGEN_FP16_KEY)||
+     !strcmp(o.key,FRAMEGEN_120HZ_KEY))
+    return lsfgOn;
+  if(!strcmp(o.key,FRAMEGEN_MULTIPLIER_KEY)) return lsfgOn && fixedMode;
+  if(!strcmp(o.key,FRAMEGEN_TARGET_FPS_KEY)) return lsfgOn && !fixedMode;
+  if(!strcmp(o.key,MAKO_SHARPNESS_KEY)) return makoScalerOn;
   return true;
 }
 
