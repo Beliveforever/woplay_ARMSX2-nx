@@ -430,8 +430,8 @@ private:
 	u32 m_guest_height = 0;
 #endif
 #ifdef ARMSX2_NX
-	// LSFG 2x (switch/lsfg): with a generator, the frame is composed into m_lsfg_display, then the generated frame and
-	// the real one are blitted to the swapchain and presented (PPSSPP-nx's DekoContext does the same).
+	// LSFG 2x (switch/lsfg): with a generator, the frame is composed straight into the generator's current
+	// history image, then the generated frame and that real history image are blitted to the swapchain.
 	static constexpr u32 LSFG_SCRATCH_PER_WARP = 32 * 1024;
 	void UpdateFrameGeneration();
 	void UpdateFrameGenerationDisplay();
@@ -444,8 +444,7 @@ private:
 	Deko3DLSFG::FramePacer m_lsfg_pacer;
 	Deko3DLSFG::Config m_lsfg_config;
 	SwitchLSFGState m_lsfg_state;
-	DkImage m_lsfg_display{};
-	DkMemBlock m_lsfg_display_memblock = nullptr;
+	const DkImage* m_lsfg_input = nullptr;
 	bool m_lsfg_display_used = false;
 	bool m_lsfg_failed = false;
 	bool m_lsfg_high_refresh = false;

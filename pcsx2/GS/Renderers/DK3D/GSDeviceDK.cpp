@@ -1865,7 +1865,8 @@ GSDevice::PresentResult GSDeviceDK::DoBeginPresent(bool frame_skip)
 	UpdateFrameGeneration();
 	if (m_lsfg_generator)
 	{
-		dkImageViewDefaults(&m_swapchain_view, &m_lsfg_display);
+		m_lsfg_input = m_lsfg_generator->InputImage();
+		dkImageViewDefaults(&m_swapchain_view, m_lsfg_input);
 		m_lsfg_display_used = true;
 	}
 	else
@@ -2209,32 +2210,9 @@ void GSDeviceDK::UpdateFrameGeneration()
 		m_lsfg_generator = Deko3DLSFG::CreateFrameGenerator(std::move(services), m_lsfg_config, m_lsfg_shader_directory,
 			static_cast<u32>(m_present_width), static_cast<u32>(m_present_height));
 
-		if (m_lsfg_generator)
-		{
-			DkImageLayoutMaker layout_maker;
-			dkImageLayoutMakerDefaults(&layout_maker, m_device);
-			layout_maker.flags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine;
-			layout_maker.format = DkImageFormat_RGBA8_Unorm;
-			layout_maker.dimensions[0] = m_present_width;
-			layout_maker.dimensions[1] = m_present_height;
-			DkImageLayout layout;
-			dkImageLayoutInitialize(&layout, &layout_maker);
-			DkMemBlockMaker memblock_maker;
-			dkMemBlockMakerDefaults(&memblock_maker, m_device,
-				AlignUp(static_cast<u32>(dkImageLayoutGetSize(&layout)), std::max<u32>(dkImageLayoutGetAlignment(&layout), DK_MEMBLOCK_ALIGNMENT)));
-			memblock_maker.flags = DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image;
-			m_lsfg_display_memblock = dkMemBlockCreate(&memblock_maker);
-			if (m_lsfg_display_memblock)
-				dkImageInitialize(&m_lsfg_display, &layout, m_lsfg_display_memblock, 0);
-		}
-		if (!m_lsfg_generator || !m_lsfg_display_memblock)
+		if (!m_lsfg_generator || !m_lsfg_generator->InputImage())
 		{
 			m_lsfg_generator.reset();
-			if (m_lsfg_display_memblock)
-			{
-				dkMemBlockDestroy(m_lsfg_display_memblock);
-				m_lsfg_display_memblock = nullptr;
-			}
 			m_lsfg_failed = true;
 			Console.Error("LSFG: the frame generator could not be created at %dx%d", m_present_width, m_present_height);
 		}
@@ -2287,14 +2265,16 @@ bool GSDeviceDK::PresentFrameGenerationImage(const DkImage& image, bool last)
 void GSDeviceDK::SubmitGeneratedFrame()
 {
 	m_lsfg_display_used = false;
+	const DkImage* const real_image = m_lsfg_input ? m_lsfg_input : (m_lsfg_generator ? m_lsfg_generator->InputImage() : nullptr);
+	m_lsfg_input = nullptr;
 	const auto decision = m_lsfg_pacer.Observe(MonotonicNs(), m_lsfg_state.active, m_lsfg_generator != nullptr);
 	if (decision.reset && m_lsfg_generator)
 		m_lsfg_generator->Reset();
 	bool generated = false;
 	// Only a present that carries a new game frame is interpolated.
-	if (decision.generate && m_lsfg_generator && m_present_has_new_frame)
+	if (decision.generate && m_lsfg_generator && real_image && m_present_has_new_frame)
 	{
-		generated = m_lsfg_generator->Generate(m_cmdbuf, m_lsfg_display, static_cast<u32>(m_present_width),
+		generated = m_lsfg_generator->Generate(m_cmdbuf, *real_image, static_cast<u32>(m_present_width),
 			static_cast<u32>(m_present_height));
 		m_lsfg_failed = m_lsfg_generator->Failed();
 		// (the generator bound its own shaders, descriptors and images)
@@ -2305,11 +2285,11 @@ void GSDeviceDK::SubmitGeneratedFrame()
 	nx2DisplayApply(generated || m_vsync_mode != GSVSyncMode::Disabled ? 1 : 0);
 
 	// (the guest gets the real frame only)
-	const int guest_slot = RecordGuestCopy(m_lsfg_display);
+	const int guest_slot = real_image ? RecordGuestCopy(*real_image) : -1;
 #endif
 	const u64 present_start = MonotonicNs();
 	bool presented = !generated || PresentFrameGenerationImage(*m_lsfg_generator->GeneratedImage(), false);
-	presented = presented && PresentFrameGenerationImage(m_lsfg_display, true);
+	presented = presented && real_image && PresentFrameGenerationImage(*real_image, true);
 	m_lsfg_pacer.PresentTime(MonotonicNs() - present_start);
 	if (!presented)
 	{
@@ -2414,16 +2394,11 @@ void GSDeviceDK::PresentGuestCopy(int slot)
 
 void GSDeviceDK::DestroyFrameGeneration()
 {
-	if (!m_lsfg_generator && !m_lsfg_display_memblock)
+	if (!m_lsfg_generator && !m_lsfg_input && !m_lsfg_display_used)
 		return;
 	dkQueueWaitIdle(m_queue);
 	m_lsfg_generator.reset();
-	if (m_lsfg_display_memblock)
-	{
-		dkMemBlockDestroy(m_lsfg_display_memblock);
-		m_lsfg_display_memblock = nullptr;
-	}
-	m_lsfg_display = {};
+	m_lsfg_input = nullptr;
 	m_lsfg_display_used = false;
 	InvalidateHWStateCache();
 }
