@@ -695,7 +695,9 @@ namespace
 	void OpenLeaderboards()
 	{
 		Rows rows;
-		for (const auto& board : Achievements::GetCurrentLeaderboards())
+		std::vector<Achievements::LeaderboardInfo> boards;
+		Achievements::GetCurrentLeaderboards(&boards);
+		for (const auto& board : boards)
 		{
 			Row row = Link(board.title, [board]() { OpenLeaderboard(board, false); });
 			row.detail = board.description;

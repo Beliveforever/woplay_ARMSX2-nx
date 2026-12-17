@@ -558,6 +558,10 @@ void Host::OnAchievementNotification(const char* key, float duration, const char
 {
 }
 
+void Host::OnAchievementIndicatorsChanged()
+{
+}
+
 void Host::OnAchievementsLoginSuccess(const char* username, u32 points, u32 sc_points, u32 unread_messages)
 {
 }
