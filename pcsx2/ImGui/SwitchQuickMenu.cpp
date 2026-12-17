@@ -1199,7 +1199,7 @@ void SwitchQuickMenu::Toggle()
 	Host::RunOnCPUThread(ToggleNow);
 }
 
-bool SwitchQuickMenu::CaptureInput(u64 held, u64 pressed)
+bool SwitchQuickMenu::CaptureInput(u64 held, u64 pressed, u64 stick_directions)
 {
 	using Clock = std::chrono::steady_clock;
 	using namespace std::chrono_literals;
@@ -1235,7 +1235,7 @@ bool SwitchQuickMenu::CaptureInput(u64 held, u64 pressed)
 		else if (!s_toggle_pending.load(std::memory_order_acquire))
 		{
 			constexpr u64 directions = HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right;
-			const u64 direction = held & directions;
+			const u64 direction = (held | stick_directions) & directions;
 			const auto now = Clock::now();
 			if (direction != last_direction || (pressed & directions))
 			{

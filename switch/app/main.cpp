@@ -602,6 +602,7 @@ namespace
 	}
 
 	std::array<PadState, NUM_LOCAL_PLAYERS> s_pads;
+	PadState s_handheld;
 	std::thread s_input_thread;
 	std::atomic_bool s_input_stop{false};
 
@@ -645,6 +646,12 @@ namespace
 			PadDualshock2::Inputs::PAD_R_UP, PadDualshock2::Inputs::PAD_R_DOWN);
 	}
 
+	SwitchInput::PadSample ReadPad(const PadState& pad, u64 consumed = 0)
+	{
+		return SwitchInput::NormalizePad(padGetStyleSet(&pad), padGetButtons(&pad) & ~consumed,
+			padGetStickPos(&pad, 0), padGetStickPos(&pad, 1));
+	}
+
 	void InputPollLoop()
 	{
 		Threading::SetNameOfCurrentThread("Input Poll");
@@ -664,14 +671,9 @@ namespace
 			if (!hidGetSharedmemAddr())
 				return;
 
-			std::array<SwitchInput::PadSample, NUM_LOCAL_PLAYERS> samples{};
-			for (u32 player = 0; player < NUM_LOCAL_PLAYERS; player++)
-			{
-				padUpdate(&s_pads[player]);
-				const PadState& pad = s_pads[player];
-				samples[player] = SwitchInput::NormalizePad(padGetStyleSet(&pad), padGetButtons(&pad),
-					padGetStickPos(&pad, 0), padGetStickPos(&pad, 1));
-			}
+			padUpdate(&s_handheld);
+			for (PadState& pad : s_pads)
+				padUpdate(&pad);
 
 #ifdef __SWITCH2__
 			// (GameShare's guest opens and uses the quick menu too)
@@ -684,21 +686,24 @@ namespace
 			constexpr u64 guest_held = 0, guest_down = 0;
 			constexpr u32 guest_pad = SwitchInput::NO_PAD;
 #endif
-			const u32 player1_style = padGetStyleSet(&s_pads[0]);
+			const u32 player1_style = padGetStyleSet(&s_pads[0]) | padGetStyleSet(&s_handheld);
 			const bool style_changed = player1_style != previous_player1_style;
-			const u64 menu_held = SwitchInput::MenuButtons(samples[0]);
-			const u64 menu_down = style_changed ? 0 : (samples[0].single ?
-				(menu_held & ~previous_menu_held) : padGetButtonsDown(&s_pads[0]));
+			const auto external = ReadPad(s_pads[0]);
+			const u64 directions = SwitchInput::MenuDirections(external);
+			const u64 buttons = external.buttons | padGetButtons(&s_handheld);
+			const u64 menu_held = buttons | directions;
+			const u64 menu_down = style_changed ? 0 : (menu_held & ~previous_menu_held);
 			previous_menu_held = menu_held;
 			previous_player1_style = player1_style;
-			const bool captured = SwitchQuickMenu::CaptureInput(menu_held | guest_held, menu_down | guest_down);
+			const bool captured = SwitchQuickMenu::CaptureInput(buttons | guest_held, menu_down | guest_down, directions);
 			const VMState state = VMManager::GetState();
 			// Use native input from physical player 1. Run the limiter change on the CPU thread.
 			// Require a fresh press after changing the binding or leaving the quick menu.
 			if (style_changed)
 				turbo = {};
-			const bool turbo_pressed = turbo.Update(samples[0].buttons, s_turbo_toggle_mask.load(std::memory_order_relaxed));
-			samples[0].buttons &= ~turbo.consumed;
+			// Match and consume physical hotkeys before a single right Joy-Con maps R3 to L3.
+			const u64 raw = padGetButtons(&s_pads[0]) | padGetButtons(&s_handheld);
+			const bool turbo_pressed = turbo.Update(raw, s_turbo_toggle_mask.load(std::memory_order_relaxed));
 			if (turbo_pressed && !style_changed && !captured && !was_captured && state == VMState::Running)
 			{
 				Host::RunOnCPUThread([]() {
@@ -716,10 +721,14 @@ namespace
 				const u32 player = routes.local[slot];
 				if (feed && player != SwitchInput::NO_PAD)
 				{
-					const auto& sample = samples[slot];
+					const auto sample = slot == 0 ?
+						SwitchInput::MergeHandheld(turbo.consumed ? ReadPad(s_pads[0], turbo.consumed) : external,
+							ReadPad(s_handheld, turbo.consumed)) :
+						ReadPad(s_pads[slot]);
 					FeedGamePad(player, sample.buttons, sample.left, sample.right, captured);
 				}
-				PollPadRumble(rumble[slot], s_pads[slot], slot, playing ? s_pad_ports.GetRumble(player) : 0);
+				const PadState& rumble_pad = (slot == 0 && padIsHandheld(&s_handheld)) ? s_handheld : s_pads[slot];
+				PollPadRumble(rumble[slot], rumble_pad, slot, playing ? s_pad_ports.GetRumble(player) : 0);
 			}
 #ifdef __SWITCH2__
 			if (feed && routes.guest != SwitchInput::NO_PAD)
@@ -751,8 +760,9 @@ namespace
 		if (R_FAILED(hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal)))
 			WARNING_LOG("Switch: failed to set horizontal Joy-Con hold type");
 		INFO_LOG("Switch: configured {} physical controller slots (multitap build)", NUM_LOCAL_PLAYERS);
-		padInitializeDefault(&s_pads[0]);
-		for (u32 player = 1; player < NUM_LOCAL_PLAYERS; ++player)
+		// Keep P1 sources separate until each has been normalized in its own orientation.
+		padInitialize(&s_handheld, HidNpadIdType_Handheld);
+		for (u32 player = 0; player < NUM_LOCAL_PLAYERS; ++player)
 			padInitialize(&s_pads[player], static_cast<HidNpadIdType>(HidNpadIdType_No1 + player));
 
 		s_input_stop.store(false, std::memory_order_relaxed);

@@ -17,7 +17,6 @@ namespace SwitchInput
 	// The rail buttons face up, and the analog stick is on the left in both layouts.
 	constexpr PadSample NormalizePad(u32 style, u64 raw, HidAnalogStickState left, HidAnalogStickState right)
 	{
-		// Player 1 can aggregate handheld and external inputs. Never rotate full controllers.
 		if (style & HidNpadStyleSet_NpadFullCtrl)
 			return {raw, left, right, false};
 		const bool is_left = (style & HidNpadStyleTag_NpadJoyLeft) != 0;
@@ -57,10 +56,21 @@ namespace SwitchInput
 		return {buttons, {right.y, -right.x}, {}, true};
 	}
 
-	// The quick menu expects digital directions. Do not send these synthetic buttons to the game.
-	constexpr u64 MenuButtons(const PadSample& pad)
+	// Match libnx's handheld-first stick priority, after rotating the external Joy-Con.
+	constexpr PadSample MergeHandheld(PadSample external, const PadSample& handheld)
 	{
-		u64 held = pad.buttons;
+		external.buttons |= handheld.buttons;
+		if (handheld.left.x || handheld.left.y)
+			external.left = handheld.left;
+		if (handheld.right.x || handheld.right.y)
+			external.right = handheld.right;
+		return external;
+	}
+
+	// These directions navigate the menu but must never delay a button release.
+	constexpr u64 MenuDirections(const PadSample& pad)
+	{
+		u64 held = 0;
 		if (pad.single)
 		{
 			constexpr s32 threshold = 16000;
