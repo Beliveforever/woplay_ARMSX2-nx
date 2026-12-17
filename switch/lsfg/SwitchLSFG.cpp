@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0+
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "switch/lsfg/SwitchLSFG.h"
 
@@ -10,8 +10,10 @@
 #include "nx2_platform.h"
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <string>
 
 namespace
 {
@@ -30,10 +32,31 @@ namespace
 	std::atomic<float> s_flow_scale{0.5f};
 	std::atomic_bool s_performance{true};
 	std::atomic_bool s_high_refresh{false};
+	std::atomic<uint8_t> s_mode{static_cast<uint8_t>(SwitchLSFGMode::Adaptive)};
+	std::atomic_uint32_t s_multiplier{2};
+	std::atomic_uint32_t s_target_fps{0};
+	std::atomic_bool s_fp16{false};
+
+	// Open MAKO post-processing (independent of Lossless.dll / FrameGeneration).
+	std::atomic_bool s_mako_scaler{false};
+	std::atomic_uint32_t s_mako_sharpness{50};
+	std::atomic_bool s_mako_smaa{false};
 
 	float FlowScale(float configured)
 	{
 		return configured >= 1.0f ? 1.0f : configured >= 0.5f ? 0.5f : 0.25f;
+	}
+
+	SwitchLSFGMode ParseMode(const std::string& mode_str)
+	{
+		if (mode_str == "fixed")
+			return SwitchLSFGMode::Fixed;
+		return SwitchLSFGMode::Adaptive;
+	}
+
+	const char* ModeName(SwitchLSFGMode mode)
+	{
+		return mode == SwitchLSFGMode::Fixed ? "fixed" : "adaptive";
 	}
 
 	bool FileReadable(const char* path)
@@ -49,6 +72,15 @@ namespace
 	{
 		return s_prepared.load(std::memory_order_acquire) && s_session_override.load(std::memory_order_acquire) == 1;
 	}
+
+	uint32_t CurrentMaxRefreshHz()
+	{
+#ifdef __SWITCH2__
+		if (nx2DisplayRefreshRate() >= 120 || s_high_refresh.load(std::memory_order_acquire))
+			return 120u;
+#endif
+		return 60u;
+	}
 } // namespace
 
 const char* SwitchLSFG_DllPath()
@@ -57,22 +89,50 @@ const char* SwitchLSFG_DllPath()
 		SWITCH_LSFG_SHARED_DLL_PATH;
 }
 
-void SwitchLSFG_Configure(bool deko3d)
+void SwitchLSFG_ReloadRuntimeSettings()
 {
-	const bool requested = Host::GetBoolSettingValue("Switch", "FrameGeneration", false);
+	// Open MAKO post-processing (always live, independent of Lossless.dll).
+	s_mako_scaler.store(Host::GetBoolSettingValue("Switch", "MakoScaler", false), std::memory_order_release);
+	s_mako_sharpness.store(
+		static_cast<uint32_t>(std::clamp(Host::GetIntSettingValue("Switch", "MakoScalerSharpness", 50), 0, 100)),
+		std::memory_order_release);
+	s_mako_smaa.store(Host::GetBoolSettingValue("Switch", "MakoSMAA", false), std::memory_order_release);
+
 #ifdef __SWITCH2__
 	s_flow_scale.store(FlowScale(Host::GetFloatSettingValue("Switch", "FrameGenerationFlowScale", 0.5f)), std::memory_order_release);
 #else
-	// (quarter resolution by default on the Switch's GPU)
 	s_flow_scale.store(FlowScale(Host::GetFloatSettingValue("Switch", "FrameGenerationFlowScale", 0.25f)), std::memory_order_release);
 #endif
 	s_performance.store(Host::GetBoolSettingValue("Switch", "FrameGenerationPerformance", true), std::memory_order_release);
+	const SwitchLSFGMode mode = ParseMode(Host::GetStringSettingValue("Switch", "FrameGenerationMode", "adaptive"));
+	s_mode.store(static_cast<uint8_t>(mode), std::memory_order_release);
+
+	const int configured_mult = Host::GetIntSettingValue("Switch", "FrameGenerationMultiplier", 2);
+	s_multiplier.store(static_cast<uint32_t>(std::clamp(configured_mult, 2, 4)), std::memory_order_release);
+
+	const int configured_target = Host::GetIntSettingValue("Switch", "FrameGenerationTargetFps", 0);
 #ifdef __SWITCH2__
 	s_high_refresh.store(Host::GetBoolSettingValue("Switch", "FrameGeneration120Hz", false), std::memory_order_release);
+	const uint32_t target_fps = (configured_target <= 0) ? 0u : static_cast<uint32_t>(std::clamp(configured_target, 40, 120));
 #else
-	// (the Switch has no 120 Hz: a value the Switch 2 saved on the same SD card does not apply)
 	s_high_refresh.store(false, std::memory_order_release);
+	const uint32_t target_fps = (configured_target <= 0) ? 0u : static_cast<uint32_t>(std::clamp(configured_target, 40, 60));
 #endif
+	s_target_fps.store(target_fps, std::memory_order_release);
+}
+
+void SwitchLSFG_Configure(bool deko3d)
+{
+	SwitchLSFG_ReloadRuntimeSettings();
+
+	const bool requested = Host::GetBoolSettingValue("Switch", "FrameGeneration", false);
+#ifdef __SWITCH2__
+	s_fp16.store(Host::GetBoolSettingValue("Switch", "FrameGenerationFp16", false), std::memory_order_release);
+#else
+	// Switch 1 (Maxwell SM 53): neither Deko3D (uam) nor Vulkan (mesa-nx NVK/NAK, requires SM >= 70) supports FP16.
+	s_fp16.store(false, std::memory_order_release);
+#endif
+
 	const char* dll_path = SwitchLSFG_DllPath();
 	const bool installed = FileReadable(dll_path);
 	s_installed.store(installed, std::memory_order_release);
@@ -80,7 +140,7 @@ void SwitchLSFG_Configure(bool deko3d)
 	const bool prepared = requested && installed;
 	s_prepared.store(prepared, std::memory_order_release);
 	s_session_override.store(-1, std::memory_order_release);
-	// The Vulkan core knows once its swapchain is attached; the Drako3D core once its shaders are prepared.
+	// The Vulkan core knows once its swapchain is attached; the Deko3D/Drako3D core once its shaders are prepared.
 	s_available.store(deko3d && prepared, std::memory_order_release);
 	s_preparing.store(false, std::memory_order_release);
 	s_high_rate_passthrough.store(false, std::memory_order_release);
@@ -89,8 +149,11 @@ void SwitchLSFG_Configure(bool deko3d)
 	if (requested && !installed)
 		WARNING_LOG("LSFG: {} is missing, frame generation stays off", dll_path);
 	else if (prepared)
-		INFO_LOG("LSFG: prepared ({}, flow {}, {})", deko3d ? "Drako3D" : "Vulkan", s_flow_scale.load(),
-			s_performance.load() ? "performance" : "quality");
+		INFO_LOG("LSFG: prepared ({}, mode {}, {}x, target {}, flow {}, {}, fp16 {})",
+			deko3d ? "DK3D" : "Vulkan", ModeName(static_cast<SwitchLSFGMode>(s_mode.load())),
+			s_multiplier.load(), s_target_fps.load(),
+			s_flow_scale.load(), s_performance.load() ? "performance" : "quality",
+			s_fp16.load() ? "requested" : "off");
 }
 
 void SwitchLSFG_SetGameState(bool in_game, bool fast_forward)
@@ -115,7 +178,20 @@ SwitchLSFGState SwitchLSFG_PollState()
 	state.flow_scale = s_flow_scale.load(std::memory_order_acquire);
 	state.performance = s_performance.load(std::memory_order_acquire);
 	state.high_refresh = s_high_refresh.load(std::memory_order_acquire);
+	state.mode = static_cast<SwitchLSFGMode>(s_mode.load(std::memory_order_acquire));
+	state.multiplier = s_multiplier.load(std::memory_order_acquire);
+	state.target_fps = s_target_fps.load(std::memory_order_acquire);
+	state.fp16 = s_fp16.load(std::memory_order_acquire);
 	return state;
+}
+
+SwitchMakoPostConfig SwitchLSFG_GetMakoPostConfig()
+{
+	SwitchMakoPostConfig cfg;
+	cfg.scaler_enabled = s_mako_scaler.load(std::memory_order_acquire);
+	cfg.scaler_sharpness = s_mako_sharpness.load(std::memory_order_acquire);
+	cfg.smaa_enabled = s_mako_smaa.load(std::memory_order_acquire);
+	return cfg;
 }
 
 void SwitchLSFG_SetStatus(bool available, bool high_rate, bool preparing)
@@ -158,16 +234,34 @@ bool SwitchLSFG_IsHighRatePassthrough()
 	return Enabled() && s_high_rate_passthrough.load(std::memory_order_acquire);
 }
 
+bool SwitchLSFG_WantsFp16()
+{
+	return s_prepared.load(std::memory_order_acquire) && s_fp16.load(std::memory_order_acquire);
+}
+
+SwitchLSFGMode SwitchLSFG_GetMode()
+{
+	return static_cast<SwitchLSFGMode>(s_mode.load(std::memory_order_acquire));
+}
+
+uint32_t SwitchLSFG_GetMultiplier()
+{
+	return s_multiplier.load(std::memory_order_acquire);
+}
+
+uint32_t SwitchLSFG_GetTargetFps()
+{
+	return s_target_fps.load(std::memory_order_acquire);
+}
+
 bool SwitchLSFG_DoublesSourceRate(float source_fps)
 {
-	if (source_fps >= 27.0f && source_fps <= 33.5f)
-		return true;
-#ifdef __SWITCH2__
-	// A 50/60 FPS game at 120 Hz: handheld, or docked with the 120 Hz Docked Mode option (the Switch stays at 60 Hz).
-	if (source_fps >= 45.0f && source_fps <= 62.0f)
-		return nx2DisplayRefreshRate() >= 120 || s_high_refresh.load(std::memory_order_acquire);
-#endif
-	return false;
+	SwitchLSFGSchedulerConfig cfg;
+	cfg.mode = SwitchLSFG_GetMode();
+	cfg.multiplier = SwitchLSFG_GetMultiplier();
+	cfg.targetFps = SwitchLSFG_GetTargetFps();
+	cfg.displayRefreshHz = CurrentMaxRefreshHz();
+	return SwitchLSFGScheduler::SupportsSourceRate(source_fps, cfg);
 }
 
 bool SwitchLSFG_RequestEnabled(bool enabled, float source_fps)

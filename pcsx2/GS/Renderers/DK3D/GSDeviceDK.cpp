@@ -1461,6 +1461,15 @@ bool GSDeviceDK::LoadShaders()
 	else
 		Console.Warning("DK3D: CAS shader missing. Contrast adaptive sharpening is unavailable.");
 
+	m_mako_scale_shader_ok = load_one(m_mako_scale_csh, "romfs:/shaders/mako_scale_csh.dksh");
+	m_mako_smaa_shaders_ok = load_one(m_mako_smaa_edges_csh, "romfs:/shaders/mako_smaa_edges_csh.dksh") &&
+							 load_one(m_mako_smaa_weights_csh, "romfs:/shaders/mako_smaa_weights_csh.dksh") &&
+							 load_one(m_mako_smaa_blend_csh, "romfs:/shaders/mako_smaa_blend_csh.dksh");
+	if (m_mako_scale_shader_ok)
+		Console.WriteLn("DK3D: MAKO Scaler shader loaded.");
+	if (m_mako_smaa_shaders_ok)
+		Console.WriteLn("DK3D: MAKO SMAA shaders loaded.");
+
 	return m_convert_shaders_ok;
 }
 
@@ -2113,31 +2122,49 @@ namespace
 void GSDeviceDK::UpdateFrameGeneration()
 {
 	const SwitchLSFGState state = SwitchLSFG_PollState();
-	const Deko3DLSFG::Config config{state.performance, state.flow_scale >= 1.0f ? 1u : state.flow_scale >= 0.5f ? 2u : 4u};
-	const bool quality_changed = config.performance != m_lsfg_config.performance;
-	const bool changed = quality_changed || config.flowDenominator != m_lsfg_config.flowDenominator ||
+	SwitchLSFGSchedulerConfig sched_cfg;
+	sched_cfg.mode = state.mode;
+	sched_cfg.multiplier = state.multiplier;
+	sched_cfg.targetFps = state.target_fps;
+	sched_cfg.displayRefreshHz = static_cast<uint32_t>(DisplayRefreshRate());
+	m_lsfg_scheduler.Configure(sched_cfg);
+
+	Deko3DLSFG::Config config;
+	config.performance = state.performance;
+	config.flowDenominator = state.flow_scale >= 1.0f ? 1u : state.flow_scale >= 0.5f ? 2u : 4u;
+	config.generatedFrames = SwitchLSFGScheduler::RequiredGeneratedCapacity(sched_cfg);
+	config.useFp16 = m_lsfg_prepared_fp16;
+
+	const bool shader_opts_changed =
+		(config.performance != m_lsfg_config.performance) || (state.fp16 != m_lsfg_state.fp16);
+	const bool changed = shader_opts_changed ||
+		config.flowDenominator != m_lsfg_config.flowDenominator ||
+		config.generatedFrames != m_lsfg_config.generatedFrames ||
 		state.enabled != m_lsfg_state.enabled;
 	const bool speed_changed = state.speed_control_state != m_lsfg_state.speed_control_state;
 	if (changed || m_lsfg_failed)
 		DestroyFrameGeneration();
 	if (changed)
 	{
-		m_lsfg_pacer.Reset();
+		m_lsfg_scheduler.Reset();
 		m_lsfg_failed = false;
 	}
-	if (quality_changed || !state.enabled)
+	if (shader_opts_changed || !state.enabled)
 	{
 		// The worker stops between modules; its result is dropped when it ends (no wait on this thread).
 		if (m_lsfg_preparing)
 			m_lsfg_preparation_cancel.store(true, std::memory_order_release);
-		if (quality_changed)
+		if (shader_opts_changed)
+		{
 			m_lsfg_shader_directory.clear();
+			m_lsfg_prepared_fp16 = false;
+		}
 	}
 	m_lsfg_config = config;
 	m_lsfg_state = state;
 	if (state.reset_session || speed_changed)
 	{
-		m_lsfg_pacer.Reset();
+		m_lsfg_scheduler.Reset();
 		if (state.reset_session)
 			m_lsfg_failed = false;
 		if (m_lsfg_generator)
@@ -2148,12 +2175,16 @@ void GSDeviceDK::UpdateFrameGeneration()
 	{
 		m_lsfg_preparation_thread.Join();
 		m_lsfg_preparing = false;
-		if (!m_lsfg_prepared.cancelled && m_lsfg_preparation_performance == config.performance)
+		if (!m_lsfg_prepared.cancelled && m_lsfg_preparation_performance == config.performance &&
+			m_lsfg_preparation_fp16 == state.fp16)
 		{
 			if (m_lsfg_prepared.error.empty())
 			{
 				m_lsfg_shader_directory = std::move(m_lsfg_prepared.directory);
-				Console.WriteLn("LSFG: shaders ready in %s", m_lsfg_shader_directory.c_str());
+				m_lsfg_prepared_fp16 = m_lsfg_prepared.usedFp16;
+				m_lsfg_config.useFp16 = m_lsfg_prepared_fp16;
+				Console.WriteLn("LSFG: shaders ready in %s (%s)", m_lsfg_shader_directory.c_str(),
+					m_lsfg_prepared_fp16 ? "fp16" : "fp32");
 			}
 			else if (state.enabled)
 			{
@@ -2173,13 +2204,14 @@ void GSDeviceDK::UpdateFrameGeneration()
 	{
 		m_lsfg_preparing = true;
 		m_lsfg_preparation_performance = config.performance;
+		m_lsfg_preparation_fp16 = state.fp16;
 		m_lsfg_preparation_cancel.store(false, std::memory_order_release);
 		m_lsfg_preparation_done.store(false, std::memory_order_release);
 		m_lsfg_preparation_thread.SetStackSize(4 * 1024 * 1024);
-		m_lsfg_preparation_thread.Start([this, performance = config.performance]() {
+		m_lsfg_preparation_thread.Start([this, performance = config.performance, fp16 = state.fp16]() {
 			Threading::SetNameOfCurrentThread("LSFG shaders");
 			m_lsfg_prepared = Deko3DLSFG::PrepareShaders(
-				performance, m_lsfg_preparation_cancel, SwitchLSFG_DllPath(), SWITCH_LSFG_DEKO_CACHE_ROOT);
+				performance, fp16, m_lsfg_preparation_cancel, SwitchLSFG_DllPath(), SWITCH_LSFG_DEKO_CACHE_ROOT);
 			m_lsfg_preparation_done.store(true, std::memory_order_release);
 		});
 	}
@@ -2189,7 +2221,8 @@ void GSDeviceDK::UpdateFrameGeneration()
 	u32 window_width = 0, window_height = 0;
 	const bool resizing = R_SUCCEEDED(nwindowGetDimensions(nwindowGetDefault(), &window_width, &window_height)) &&
 		(static_cast<int>(window_width) != m_present_width || static_cast<int>(window_height) != m_present_height);
-	const bool measuring = state.high_refresh && DisplayRefreshRate() < 120 && !m_lsfg_pacer.LowRateSource();
+	const bool low_rate_measured = (m_lsfg_scheduler.SmoothedIntervalSec() > 0.0) && !m_lsfg_scheduler.HighRateSource();
+	const bool measuring = state.high_refresh && DisplayRefreshRate() < 120 && !low_rate_measured;
 	if (!m_lsfg_generator && (resizing || measuring))
 	{
 		SwitchLSFG_SetStatus(true, false, m_lsfg_preparing);
@@ -2198,6 +2231,7 @@ void GSDeviceDK::UpdateFrameGeneration()
 
 	if (!m_lsfg_generator && !m_lsfg_shader_directory.empty())
 	{
+		m_lsfg_config.useFp16 = m_lsfg_prepared_fp16;
 		Deko3DLSFG::Services services;
 		services.device = m_device;
 		services.scratchPerWarp = LSFG_SCRATCH_PER_WARP;
@@ -2224,10 +2258,15 @@ void GSDeviceDK::UpdateFrameGenerationDisplay()
 {
 	// Until the generator exists, the game is measured here (for the 120 Hz option's decision).
 	if (!m_lsfg_display_used && m_lsfg_state.active)
-		m_lsfg_pacer.Observe(MonotonicNs(), true, false);
+	{
+		(void)m_lsfg_scheduler.Evaluate(
+			static_cast<double>(MonotonicNs()) * 1e-9, true, m_present_has_new_frame,
+			m_lsfg_state.speed_control_state, false);
+	}
 	if (!m_lsfg_state.enabled || !m_lsfg_state.high_refresh)
 		m_lsfg_high_refresh = false;
-	else if (m_lsfg_state.active && m_lsfg_pacer.HighRateSource())
+	else if (m_lsfg_state.active && m_lsfg_scheduler.SmoothedIntervalSec() > 0.0 &&
+		(1.0 / m_lsfg_scheduler.SmoothedIntervalSec()) >= 44.0)
 		m_lsfg_high_refresh = true;
 	// Docked with the 120 Hz option, a 50/60 FPS game moves the output to 120 Hz (1440p or 1080p): the new size reaches
 	// ResizeWindow through Host::BeginPresentFrame.
@@ -2235,7 +2274,12 @@ void GSDeviceDK::UpdateFrameGenerationDisplay()
 	if (nx2DisplaySetFrameGeneration(m_lsfg_high_refresh))
 		nx2DisplayReapply();
 #endif
-	m_lsfg_pacer.SetRefreshRate(DisplayRefreshRate());
+	SwitchLSFGSchedulerConfig sched_cfg;
+	sched_cfg.mode = m_lsfg_state.mode;
+	sched_cfg.multiplier = m_lsfg_state.multiplier;
+	sched_cfg.targetFps = m_lsfg_state.target_fps;
+	sched_cfg.displayRefreshHz = static_cast<uint32_t>(DisplayRefreshRate());
+	m_lsfg_scheduler.Configure(sched_cfg);
 }
 
 bool GSDeviceDK::PresentFrameGenerationImage(const DkImage& image, bool last)
@@ -2267,30 +2311,36 @@ void GSDeviceDK::SubmitGeneratedFrame()
 	m_lsfg_display_used = false;
 	const DkImage* const real_image = m_lsfg_input ? m_lsfg_input : (m_lsfg_generator ? m_lsfg_generator->InputImage() : nullptr);
 	m_lsfg_input = nullptr;
-	const auto decision = m_lsfg_pacer.Observe(MonotonicNs(), m_lsfg_state.active, m_lsfg_generator != nullptr);
-	if (decision.reset && m_lsfg_generator)
+	const SwitchLSFGFramePlan plan = m_lsfg_scheduler.Evaluate(
+		static_cast<double>(MonotonicNs()) * 1e-9, m_lsfg_state.active && m_lsfg_generator != nullptr,
+		m_present_has_new_frame, m_lsfg_state.speed_control_state, false);
+	if (plan.resetHistory && m_lsfg_generator)
 		m_lsfg_generator->Reset();
-	bool generated = false;
-	// Only a present that carries a new game frame is interpolated.
-	if (decision.generate && m_lsfg_generator && real_image && m_present_has_new_frame)
+	uint32_t generated_count = 0;
+	// Only a present that carries a new game frame updates history / generates interpolated output.
+	if (plan.updateHistory && m_lsfg_generator && real_image && m_present_has_new_frame)
 	{
-		generated = m_lsfg_generator->Generate(m_cmdbuf, *real_image, static_cast<u32>(m_present_width),
-			static_cast<u32>(m_present_height));
+		generated_count = m_lsfg_generator->Generate(m_cmdbuf, *real_image, static_cast<u32>(m_present_width),
+			static_cast<u32>(m_present_height), plan.timestamps.data(), plan.count);
 		m_lsfg_failed = m_lsfg_generator->Failed();
 		// (the generator bound its own shaders, descriptors and images)
 		InvalidateHWStateCache();
 	}
-	SwitchLSFG_SetStatus(!m_lsfg_failed, decision.highRate, m_lsfg_preparing);
+	SwitchLSFG_SetStatus(!m_lsfg_failed, plan.highRatePassthrough, m_lsfg_preparing);
 #ifdef __SWITCH2__
-	nx2DisplayApply(generated || m_vsync_mode != GSVSyncMode::Disabled ? 1 : 0);
+	nx2DisplayApply(generated_count > 0u || m_vsync_mode != GSVSyncMode::Disabled ? 1 : 0);
 
 	// (the guest gets the real frame only)
 	const int guest_slot = real_image ? RecordGuestCopy(*real_image) : -1;
 #endif
-	const u64 present_start = MonotonicNs();
-	bool presented = !generated || PresentFrameGenerationImage(*m_lsfg_generator->GeneratedImage(), false);
+	bool presented = true;
+	for (uint32_t i = 0; i < generated_count && presented; ++i)
+	{
+		const DkImage* const gen_img = m_lsfg_generator->GeneratedImage(i);
+		if (gen_img)
+			presented = PresentFrameGenerationImage(*gen_img, false);
+	}
 	presented = presented && real_image && PresentFrameGenerationImage(*real_image, true);
-	m_lsfg_pacer.PresentTime(MonotonicNs() - present_start);
 	if (!presented)
 	{
 		// No image to present to (or a fault): the frame's work still goes to the GPU.
@@ -3785,6 +3835,167 @@ bool GSDeviceDK::DoCAS(GSTexture* sTex, GSTexture* dTex, bool sharpen_only,
 	// Write to the present sample
 	IssueBarrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
 	g_perfmon.Put(GSPerfMon::Barriers, 1);
+
+	dTexDK->SetState(GSTexture::State::Dirty);
+	return true;
+}
+
+bool GSDeviceDK::DoMakoScale(GSTexture* sTex, GSTexture* dTex, const GSVector4i& src_rect, float sharpness)
+{
+	if (!m_mako_scale_shader_ok || !sTex || !dTex)
+		return false;
+
+	GSTextureDK* const sTexDK = static_cast<GSTextureDK*>(sTex);
+	GSTextureDK* const dTexDK = static_cast<GSTextureDK*>(dTex);
+
+	BeginFrameIfNeeded();
+	WaitForCopyEngine();
+	InvalidateHWStateCache();
+
+	CommitClear(sTexDK);
+	IssueBarrier(DkBarrier_Fragments, DkInvalidateFlags_Image);
+	g_perfmon.Put(GSPerfMon::Barriers, 1);
+
+	ReserveImageDescriptors(2);
+	dkCmdBufBindImageDescriptorSet(m_cmdbuf, m_image_descriptor_set, NUM_IMAGE_DESCRIPTORS);
+	dkCmdBufBindSamplerDescriptorSet(m_cmdbuf, m_sampler_descriptor_set, NUM_SAMPLERS);
+
+	const u32 src_slot = PushImage(sTexDK);
+	const DkResHandle src_handle = dkMakeTextureHandle(src_slot, SAMPLER_LINEAR);
+	dkCmdBufBindTextures(m_cmdbuf, DkStage_Compute, 0, &src_handle, 1);
+
+	DkImageView dst_view;
+	dTexDK->GetImageView(&dst_view);
+	DkImageDescriptor dst_descriptor;
+	dkImageDescriptorInitialize(&dst_descriptor, &dst_view, true, false);
+	const u32 dst_slot = PushImageDescriptor(dst_descriptor);
+	const DkResHandle dst_handle = dkMakeImageHandle(dst_slot);
+	dkCmdBufBindImages(m_cmdbuf, DkStage_Compute, 0, &dst_handle, 1);
+
+	struct MakoScaleCB
+	{
+		s32 srcOffset[2];
+		s32 srcSize[2];
+		s32 dstSize[2];
+		float sharpness;
+		float pad0;
+	};
+	const MakoScaleCB cb = {
+		{src_rect.x, src_rect.y},
+		{src_rect.width(), src_rect.height()},
+		{dTexDK->GetWidth(), dTexDK->GetHeight()},
+		sharpness,
+		0.0f,
+	};
+	const DkGpuAddr cb_addr = StreamUniform(&cb, sizeof(cb));
+	dkCmdBufBindUniformBuffer(m_cmdbuf, DkStage_Compute, 0, cb_addr, AlignUp(sizeof(cb), DK_UNIFORM_BUF_ALIGNMENT));
+
+	const DkShader* shader = &m_mako_scale_csh;
+	dkCmdBufBindShaders(m_cmdbuf, DkStageFlag_Compute, &shader, 1);
+
+	const u32 dispatchX = (static_cast<u32>(dTexDK->GetWidth()) + 7u) / 8u;
+	const u32 dispatchY = (static_cast<u32>(dTexDK->GetHeight()) + 7u) / 8u;
+	WaitForCopyEngine();
+	dkCmdBufDispatchCompute(m_cmdbuf, dispatchX, dispatchY, 1);
+	g_perfmon.Put(GSPerfMon::DrawCalls, 1);
+
+	dTexDK->SetWriteGen(m_gpu_write_gen);
+	IssueBarrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
+	g_perfmon.Put(GSPerfMon::Barriers, 1);
+
+	dTexDK->SetState(GSTexture::State::Dirty);
+	return true;
+}
+
+bool GSDeviceDK::DoMakoSMAA(GSTexture* sTex, GSTexture* edgesTex, GSTexture* weightsTex,
+	GSTexture* areaTex, GSTexture* searchTex, GSTexture* dTex)
+{
+	if (!m_mako_smaa_shaders_ok || !sTex || !edgesTex || !weightsTex || !areaTex || !searchTex || !dTex)
+		return false;
+
+	GSTextureDK* const sTexDK = static_cast<GSTextureDK*>(sTex);
+	GSTextureDK* const edgesDK = static_cast<GSTextureDK*>(edgesTex);
+	GSTextureDK* const weightsDK = static_cast<GSTextureDK*>(weightsTex);
+	GSTextureDK* const areaDK = static_cast<GSTextureDK*>(areaTex);
+	GSTextureDK* const searchDK = static_cast<GSTextureDK*>(searchTex);
+	GSTextureDK* const dTexDK = static_cast<GSTextureDK*>(dTex);
+
+	BeginFrameIfNeeded();
+	WaitForCopyEngine();
+	InvalidateHWStateCache();
+
+	CommitClear(sTexDK);
+	IssueBarrier(DkBarrier_Fragments, DkInvalidateFlags_Image);
+	g_perfmon.Put(GSPerfMon::Barriers, 1);
+
+	ReserveImageDescriptors(10);
+	dkCmdBufBindImageDescriptorSet(m_cmdbuf, m_image_descriptor_set, NUM_IMAGE_DESCRIPTORS);
+	dkCmdBufBindSamplerDescriptorSet(m_cmdbuf, m_sampler_descriptor_set, NUM_SAMPLERS);
+
+	auto makeStorageHandle = [this](GSTextureDK* tex) -> DkResHandle {
+		DkImageView view;
+		tex->GetImageView(&view);
+		DkImageDescriptor desc;
+		dkImageDescriptorInitialize(&desc, &view, true, false);
+		return dkMakeImageHandle(PushImageDescriptor(desc));
+	};
+
+	const u32 dispatchX = (static_cast<u32>(dTexDK->GetWidth()) + 7u) / 8u;
+	const u32 dispatchY = (static_cast<u32>(dTexDK->GetHeight()) + 7u) / 8u;
+
+	const u32 src_slot = PushImage(sTexDK);
+	const u32 edges_sampled_slot = PushImage(edgesDK);
+	const u32 weights_sampled_slot = PushImage(weightsDK);
+	const u32 area_slot = PushImage(areaDK);
+	const u32 search_slot = PushImage(searchDK);
+	const DkResHandle edges_storage = makeStorageHandle(edgesDK);
+	const DkResHandle weights_storage = makeStorageHandle(weightsDK);
+	const DkResHandle dst_storage = makeStorageHandle(dTexDK);
+
+	// Pass 1: Edge detection
+	{
+		const DkResHandle tex0 = dkMakeTextureHandle(src_slot, SAMPLER_POINT);
+		dkCmdBufBindTextures(m_cmdbuf, DkStage_Compute, 0, &tex0, 1);
+		dkCmdBufBindImages(m_cmdbuf, DkStage_Compute, 0, &edges_storage, 1);
+		const DkShader* sh = &m_mako_smaa_edges_csh;
+		dkCmdBufBindShaders(m_cmdbuf, DkStageFlag_Compute, &sh, 1);
+		WaitForCopyEngine();
+		dkCmdBufDispatchCompute(m_cmdbuf, dispatchX, dispatchY, 1);
+		IssueBarrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
+	}
+
+	// Pass 2: Blending weight calculation
+	{
+		const DkResHandle texs[3] = {
+			dkMakeTextureHandle(edges_sampled_slot, SAMPLER_LINEAR),
+			dkMakeTextureHandle(area_slot, SAMPLER_LINEAR),
+			dkMakeTextureHandle(search_slot, SAMPLER_POINT),
+		};
+		dkCmdBufBindTextures(m_cmdbuf, DkStage_Compute, 0, texs, 3);
+		dkCmdBufBindImages(m_cmdbuf, DkStage_Compute, 0, &weights_storage, 1);
+		const DkShader* sh = &m_mako_smaa_weights_csh;
+		dkCmdBufBindShaders(m_cmdbuf, DkStageFlag_Compute, &sh, 1);
+		dkCmdBufDispatchCompute(m_cmdbuf, dispatchX, dispatchY, 1);
+		IssueBarrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
+	}
+
+	// Pass 3: Neighborhood blending
+	{
+		const DkResHandle texs[2] = {
+			dkMakeTextureHandle(src_slot, SAMPLER_LINEAR),
+			dkMakeTextureHandle(weights_sampled_slot, SAMPLER_LINEAR),
+		};
+		dkCmdBufBindTextures(m_cmdbuf, DkStage_Compute, 0, texs, 2);
+		dkCmdBufBindImages(m_cmdbuf, DkStage_Compute, 0, &dst_storage, 1);
+		const DkShader* sh = &m_mako_smaa_blend_csh;
+		dkCmdBufBindShaders(m_cmdbuf, DkStageFlag_Compute, &sh, 1);
+		dkCmdBufDispatchCompute(m_cmdbuf, dispatchX, dispatchY, 1);
+	}
+
+	g_perfmon.Put(GSPerfMon::DrawCalls, 3);
+	dTexDK->SetWriteGen(m_gpu_write_gen);
+	IssueBarrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
+	g_perfmon.Put(GSPerfMon::Barriers, 3);
 
 	dTexDK->SetState(GSTexture::State::Dirty);
 	return true;

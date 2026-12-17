@@ -1426,7 +1426,26 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 			// compute pass before the present render pass opens, and inside CAS's `if` rather
 			// than beside it, because SGSR sharpens as part of upscaling and letting CAS run
 			// afterwards would sharpen twice.
-			if (GSConfig.Upscaler == GSUpscaler::SGSR || GSConfig.Upscaler == GSUpscaler::SGSREdge)
+			bool mako_scaled = false;
+#ifdef ARMSX2_NX
+			{
+				const SwitchMakoPostConfig mako_post = SwitchLSFG_GetMakoPostConfig();
+				if (mako_post.smaa_enabled)
+					g_gs_device->MakoSMAA(current, src_rect, src_uv);
+				if (mako_post.scaler_enabled)
+				{
+					const int draw_w = static_cast<int>(std::ceil(draw_rect.z - draw_rect.x));
+					const int draw_h = static_cast<int>(std::ceil(draw_rect.w - draw_rect.y));
+					if (current->GetWidth() < draw_w || current->GetHeight() < draw_h)
+					{
+						mako_scaled = g_gs_device->MakoScaleUpscale(current, src_rect, src_uv, draw_rect,
+							static_cast<float>(mako_post.scaler_sharpness) * 0.01f);
+					}
+				}
+			}
+#endif
+
+			if (!mako_scaled && (GSConfig.Upscaler == GSUpscaler::SGSR || GSConfig.Upscaler == GSUpscaler::SGSREdge))
 			{
 				static bool sgsr_log_once = false;
 				if (g_gs_device->Features().sgsr)
@@ -1446,7 +1465,7 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 				}
 			}
 
-			if (GSConfig.Upscaler == GSUpscaler::FSR1)
+			if (!mako_scaled && GSConfig.Upscaler == GSUpscaler::FSR1)
 			{
 				static bool fsr1_log_once = false;
 				if (g_gs_device->Features().fsr1)
@@ -1464,7 +1483,7 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 					fsr1_log_once = true;
 				}
 			}
-			else if (GSConfig.CASMode != GSCASMode::Disabled)
+			else if (!mako_scaled && GSConfig.CASMode != GSCASMode::Disabled)
 			{
 				static bool cas_log_once = false;
 				if (g_gs_device->Features().cas_sharpening)

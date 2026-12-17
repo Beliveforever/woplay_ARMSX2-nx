@@ -833,6 +833,23 @@ private:
 	VkPipelineLayout m_sgsr_pipeline_layout = VK_NULL_HANDLE;
 	/// One per variant: plain and edge-direction. Still one pass each.
 	std::array<VkPipeline, NUM_SGSR_PIPELINES> m_sgsr_pipelines = {};
+	// Open MAKO Scaler (GPL-3.0-or-later) & SMAA 1x (MIT), compiled lazily on first use.
+	VkDescriptorSetLayout m_mako_scale_ds_layout = VK_NULL_HANDLE;
+	VkPipelineLayout m_mako_scale_pipeline_layout = VK_NULL_HANDLE;
+	VkPipeline m_mako_scale_pipeline = VK_NULL_HANDLE;
+	bool m_mako_scale_compile_failed = false;
+
+	VkDescriptorSetLayout m_mako_smaa_edges_ds_layout = VK_NULL_HANDLE;
+	VkPipelineLayout m_mako_smaa_edges_pipeline_layout = VK_NULL_HANDLE;
+	VkPipeline m_mako_smaa_edges_pipeline = VK_NULL_HANDLE;
+	VkDescriptorSetLayout m_mako_smaa_weights_ds_layout = VK_NULL_HANDLE;
+	VkPipelineLayout m_mako_smaa_weights_pipeline_layout = VK_NULL_HANDLE;
+	VkPipeline m_mako_smaa_weights_pipeline = VK_NULL_HANDLE;
+	VkDescriptorSetLayout m_mako_smaa_blend_ds_layout = VK_NULL_HANDLE;
+	VkPipelineLayout m_mako_smaa_blend_pipeline_layout = VK_NULL_HANDLE;
+	VkPipeline m_mako_smaa_blend_pipeline = VK_NULL_HANDLE;
+	bool m_mako_smaa_compile_failed = false;
+
 	VkPipeline m_imgui_pipeline = VK_NULL_HANDLE;
 
 	GSHWDrawConfig::VSConstantBuffer m_vs_cb_cache;
@@ -875,6 +892,11 @@ private:
 	bool DoFSR1RCAS(GSTexture* sTex, GSTexture* dTex, const std::array<u32, NUM_FSR1_CONSTANTS>& constants) final;
 	bool DoSGSR(GSTexture* sTex, GSTexture* dTex, const std::array<u32, NUM_SGSR_CONSTANTS>& constants,
 		bool edge_direction) final;
+	bool DoMakoScale(GSTexture* sTex, GSTexture* dTex, const GSVector4i& src_rect, float sharpness) final;
+	bool DoMakoSMAA(GSTexture* sTex, GSTexture* edgesTex, GSTexture* weightsTex,
+		GSTexture* areaTex, GSTexture* searchTex, GSTexture* dTex) final;
+	bool EnsureMakoScalePipeline();
+	bool EnsureMakoSMAAPipelines();
 	/// Shared body of the two above: same layout, same push range, different pipeline and
 	/// different input-side synchronisation.
 	bool DoFSR1Pass(

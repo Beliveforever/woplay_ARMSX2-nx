@@ -670,7 +670,11 @@ bool GSDeviceVK::SelectDeviceExtensions(ExtensionList* extension_list)
 	// LSFG's half-precision shaders, only while that option is on (the rest of the renderer has no
 	// fp16), so it takes effect from the next device, which is the next game.
 	m_optional_extensions.vk_khr_shader_float16_int8 =
-		GSConfig.LsfgFp16 && SupportsExtension(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, false);
+		(GSConfig.LsfgFp16
+#ifdef ARMSX2_NX
+		 || SwitchLSFG_WantsFp16()
+#endif
+		) && SupportsExtension(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, false);
 
 #ifdef __ANDROID__
 	// Remote play hands its frames to the video encoder as AHardwareBuffers, so they never pass
@@ -1125,7 +1129,7 @@ bool GSDeviceVK::CreateDevice(VkSurfaceKHR surface, bool enable_validation_layer
 		vkGetDeviceQueue(m_device, m_present_queue_family_index, 0, &m_present_queue);
 #ifdef ARMSX2_NX
 	SwitchLSFG_SetDevice(m_instance, m_physical_device, m_device, m_present_queue, m_present_queue_family_index,
-		vkGetInstanceProcAddr);
+		vkGetInstanceProcAddr, m_optional_extensions.vk_khr_shader_float16_int8);
 #endif
 	m_spinning_supported = m_spin_queue_family_index != queue_family_count &&
 	                       queue_family_properties[m_graphics_queue_family_index].timestampValidBits > 0 &&
@@ -8103,6 +8107,318 @@ bool GSDeviceVK::DoSGSR(GSTexture* sTex, GSTexture* dTex, const std::array<u32, 
 	return true;
 }
 
+bool GSDeviceVK::EnsureMakoScalePipeline()
+{
+	if (m_mako_scale_pipeline != VK_NULL_HANDLE)
+		return true;
+	if (m_mako_scale_compile_failed)
+		return false;
+
+	VkDevice dev = m_device;
+	Vulkan::DescriptorSetLayoutBuilder dslb;
+	Vulkan::PipelineLayoutBuilder plb;
+
+	if (m_use_push_descriptors)
+		dslb.SetPushFlag();
+	dslb.AddBinding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT);
+	dslb.AddBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT);
+	if ((m_mako_scale_ds_layout = dslb.Create(dev)) == VK_NULL_HANDLE)
+	{
+		m_mako_scale_compile_failed = true;
+		return false;
+	}
+
+	plb.AddPushConstants(VK_SHADER_STAGE_COMPUTE_BIT, 0, 8 * sizeof(u32));
+	plb.AddDescriptorSet(m_mako_scale_ds_layout);
+	if ((m_mako_scale_pipeline_layout = plb.Create(dev)) == VK_NULL_HANDLE)
+	{
+		m_mako_scale_compile_failed = true;
+		return false;
+	}
+
+	std::optional<std::string> source = ReadShaderSource("shaders/vulkan/mako_scale.glsl");
+	if (!source.has_value())
+	{
+		Console.Error("VK: Failed to read shaders/vulkan/mako_scale.glsl");
+		m_mako_scale_compile_failed = true;
+		return false;
+	}
+
+	VkShaderModule mod = g_vulkan_shader_cache->GetComputeShader(source->c_str());
+	if (mod == VK_NULL_HANDLE)
+	{
+		m_mako_scale_compile_failed = true;
+		return false;
+	}
+	ScopedGuard mod_guard = [this, &mod]() { vkDestroyShaderModule(m_device, mod, nullptr); };
+
+	Vulkan::ComputePipelineBuilder cpb;
+	cpb.SetPipelineLayout(m_mako_scale_pipeline_layout);
+	cpb.SetShader(mod, "main");
+	m_mako_scale_pipeline = cpb.Create(dev, g_vulkan_shader_cache->GetPipelineCache(true), false);
+	if (m_mako_scale_pipeline == VK_NULL_HANDLE)
+	{
+		m_mako_scale_compile_failed = true;
+		return false;
+	}
+	return true;
+}
+
+bool GSDeviceVK::EnsureMakoSMAAPipelines()
+{
+	if (m_mako_smaa_edges_pipeline != VK_NULL_HANDLE &&
+		m_mako_smaa_weights_pipeline != VK_NULL_HANDLE &&
+		m_mako_smaa_blend_pipeline != VK_NULL_HANDLE)
+		return true;
+	if (m_mako_smaa_compile_failed)
+		return false;
+
+	std::optional<std::string> base_source = ReadShaderSource("shaders/vulkan/mako_smaa.glsl");
+	if (!base_source.has_value())
+	{
+		Console.Error("VK: Failed to read shaders/vulkan/mako_smaa.glsl");
+		m_mako_smaa_compile_failed = true;
+		return false;
+	}
+
+	auto build_pass = [this, &base_source](const char* define_macro, u32 num_samplers,
+						  VkDescriptorSetLayout& ds_layout, VkPipelineLayout& pipe_layout,
+						  VkPipeline& pipeline) -> bool {
+		VkDevice dev = m_device;
+		Vulkan::DescriptorSetLayoutBuilder dslb;
+		if (m_use_push_descriptors)
+			dslb.SetPushFlag();
+		for (u32 i = 0; i < num_samplers; ++i)
+			dslb.AddBinding(i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT);
+		dslb.AddBinding(num_samplers, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT);
+		if ((ds_layout = dslb.Create(dev)) == VK_NULL_HANDLE)
+			return false;
+
+		Vulkan::PipelineLayoutBuilder plb;
+		plb.AddDescriptorSet(ds_layout);
+		if ((pipe_layout = plb.Create(dev)) == VK_NULL_HANDLE)
+			return false;
+
+		std::string src = std::string("#version 460 core\n#define ") + define_macro + " 1\n" + *base_source;
+		VkShaderModule mod = g_vulkan_shader_cache->GetComputeShader(src.c_str());
+		if (mod == VK_NULL_HANDLE)
+			return false;
+		ScopedGuard mod_guard = [this, &mod]() { vkDestroyShaderModule(m_device, mod, nullptr); };
+
+		Vulkan::ComputePipelineBuilder cpb;
+		cpb.SetPipelineLayout(pipe_layout);
+		cpb.SetShader(mod, "main");
+		pipeline = cpb.Create(dev, g_vulkan_shader_cache->GetPipelineCache(true), false);
+		return pipeline != VK_NULL_HANDLE;
+	};
+
+	if (!build_pass("MAKO_SMAA_EDGES", 1, m_mako_smaa_edges_ds_layout, m_mako_smaa_edges_pipeline_layout,
+			m_mako_smaa_edges_pipeline) ||
+		!build_pass("MAKO_SMAA_WEIGHTS", 3, m_mako_smaa_weights_ds_layout, m_mako_smaa_weights_pipeline_layout,
+			m_mako_smaa_weights_pipeline) ||
+		!build_pass("MAKO_SMAA_BLEND", 2, m_mako_smaa_blend_ds_layout, m_mako_smaa_blend_pipeline_layout,
+			m_mako_smaa_blend_pipeline))
+	{
+		m_mako_smaa_compile_failed = true;
+		return false;
+	}
+	return true;
+}
+
+bool GSDeviceVK::DoMakoScale(GSTexture* sTex, GSTexture* dTex, const GSVector4i& src_rect, float sharpness)
+{
+	if (!sTex || !dTex || !EnsureMakoScalePipeline())
+		return false;
+
+	g_perfmon.Put(GSPerfMon::TextureCopies, 1);
+	EndRenderPass();
+
+	GSTextureVK* const sTexVK = static_cast<GSTextureVK*>(sTex);
+	GSTextureVK* const dTexVK = static_cast<GSTextureVK*>(dTex);
+	VkCommandBuffer cmdbuf = GetCurrentCommandBuffer();
+
+	sTexVK->TransitionToLayout(cmdbuf, GSTextureVK::Layout::ComputeReadOnly);
+	if (dTexVK->GetLayout() == GSTextureVK::Layout::ComputeReadWriteImage)
+	{
+		const VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr,
+			VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+			VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+			dTexVK->GetImage(), {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u}};
+		vkCmdPipelineBarrier(cmdbuf, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+			0, 0, nullptr, 0, nullptr, 1, &barrier);
+	}
+	else
+	{
+		dTexVK->TransitionToLayout(cmdbuf, GSTextureVK::Layout::ComputeReadWriteImage);
+	}
+
+	Vulkan::DescriptorSetUpdateBuilder dsub;
+	if (m_use_push_descriptors)
+	{
+		dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 0, sTexVK->GetView(), m_linear_sampler, sTexVK->GetVkLayout());
+		dsub.AddStorageImageDescriptorWrite(VK_NULL_HANDLE, 1, dTexVK->GetView(), dTexVK->GetVkLayout());
+		dsub.PushUpdate(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, m_mako_scale_pipeline_layout, 0, false);
+	}
+	else
+	{
+		VkDescriptorSet ds = AllocateDescriptorSetFromFramePool(m_mako_scale_ds_layout);
+		if (ds == VK_NULL_HANDLE) [[unlikely]]
+			return false;
+		dsub.AddCombinedImageSamplerDescriptorWrite(ds, 0, sTexVK->GetView(), m_linear_sampler, sTexVK->GetVkLayout());
+		dsub.AddStorageImageDescriptorWrite(ds, 1, dTexVK->GetView(), dTexVK->GetVkLayout());
+		dsub.Update(m_device);
+		vkCmdBindDescriptorSets(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, m_mako_scale_pipeline_layout, 0, 1, &ds, 0, nullptr);
+	}
+
+	struct MakoScalePC
+	{
+		s32 srcOffset[2];
+		s32 srcSize[2];
+		s32 dstSize[2];
+		float sharpness;
+		float pad0;
+	};
+	const MakoScalePC pc = {
+		{src_rect.x, src_rect.y},
+		{src_rect.width(), src_rect.height()},
+		{dTex->GetWidth(), dTex->GetHeight()},
+		sharpness,
+		0.0f,
+	};
+
+	const int dispatchX = (dTex->GetWidth() + 7) / 8;
+	const int dispatchY = (dTex->GetHeight() + 7) / 8;
+	vkCmdPushConstants(cmdbuf, m_mako_scale_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+	vkCmdBindPipeline(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, m_mako_scale_pipeline);
+	vkCmdDispatch(cmdbuf, dispatchX, dispatchY, 1);
+
+	dTexVK->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
+	return true;
+}
+
+bool GSDeviceVK::DoMakoSMAA(GSTexture* sTex, GSTexture* edgesTex, GSTexture* weightsTex,
+	GSTexture* areaTex, GSTexture* searchTex, GSTexture* dTex)
+{
+	if (!sTex || !edgesTex || !weightsTex || !areaTex || !searchTex || !dTex || !EnsureMakoSMAAPipelines())
+		return false;
+
+	g_perfmon.Put(GSPerfMon::TextureCopies, 3);
+	EndRenderPass();
+
+	GSTextureVK* const sTexVK = static_cast<GSTextureVK*>(sTex);
+	GSTextureVK* const edgesVK = static_cast<GSTextureVK*>(edgesTex);
+	GSTextureVK* const weightsVK = static_cast<GSTextureVK*>(weightsTex);
+	GSTextureVK* const areaVK = static_cast<GSTextureVK*>(areaTex);
+	GSTextureVK* const searchVK = static_cast<GSTextureVK*>(searchTex);
+	GSTextureVK* const dTexVK = static_cast<GSTextureVK*>(dTex);
+	VkCommandBuffer cmdbuf = GetCurrentCommandBuffer();
+
+	const auto compute_barrier = [cmdbuf](GSTextureVK* tex, VkAccessFlags src_access, VkAccessFlags dst_access) {
+		const VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, src_access, dst_access,
+			VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+			tex->GetImage(), {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u}};
+		vkCmdPipelineBarrier(cmdbuf, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+			0, 0, nullptr, 0, nullptr, 1, &barrier);
+	};
+
+	const int dispatchX = (dTex->GetWidth() + 7) / 8;
+	const int dispatchY = (dTex->GetHeight() + 7) / 8;
+
+	sTexVK->TransitionToLayout(cmdbuf, GSTextureVK::Layout::ComputeReadOnly);
+	areaVK->TransitionToLayout(cmdbuf, GSTextureVK::Layout::ComputeReadOnly);
+	searchVK->TransitionToLayout(cmdbuf, GSTextureVK::Layout::ComputeReadOnly);
+
+	auto ensure_rw_layout = [&](GSTextureVK* tex) {
+		if (tex->GetLayout() == GSTextureVK::Layout::ComputeReadWriteImage)
+			compute_barrier(tex, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+		else
+			tex->TransitionToLayout(cmdbuf, GSTextureVK::Layout::ComputeReadWriteImage);
+	};
+
+	// Pass 1: Edges
+	ensure_rw_layout(edgesVK);
+	{
+		Vulkan::DescriptorSetUpdateBuilder dsub;
+		if (m_use_push_descriptors)
+		{
+			dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 0, sTexVK->GetView(), m_point_sampler, sTexVK->GetVkLayout());
+			dsub.AddStorageImageDescriptorWrite(VK_NULL_HANDLE, 1, edgesVK->GetView(), edgesVK->GetVkLayout());
+			dsub.PushUpdate(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, m_mako_smaa_edges_pipeline_layout, 0, false);
+		}
+		else
+		{
+			VkDescriptorSet ds = AllocateDescriptorSetFromFramePool(m_mako_smaa_edges_ds_layout);
+			if (ds == VK_NULL_HANDLE) [[unlikely]]
+				return false;
+			dsub.AddCombinedImageSamplerDescriptorWrite(ds, 0, sTexVK->GetView(), m_point_sampler, sTexVK->GetVkLayout());
+			dsub.AddStorageImageDescriptorWrite(ds, 1, edgesVK->GetView(), edgesVK->GetVkLayout());
+			dsub.Update(m_device);
+			vkCmdBindDescriptorSets(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, m_mako_smaa_edges_pipeline_layout, 0, 1, &ds, 0, nullptr);
+		}
+		vkCmdBindPipeline(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, m_mako_smaa_edges_pipeline);
+		vkCmdDispatch(cmdbuf, dispatchX, dispatchY, 1);
+	}
+
+	// Pass 2: Weights
+	compute_barrier(edgesVK, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+	ensure_rw_layout(weightsVK);
+	{
+		Vulkan::DescriptorSetUpdateBuilder dsub;
+		if (m_use_push_descriptors)
+		{
+			dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 0, edgesVK->GetView(), m_linear_sampler, edgesVK->GetVkLayout());
+			dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 1, areaVK->GetView(), m_linear_sampler, areaVK->GetVkLayout());
+			dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 2, searchVK->GetView(), m_point_sampler, searchVK->GetVkLayout());
+			dsub.AddStorageImageDescriptorWrite(VK_NULL_HANDLE, 3, weightsVK->GetView(), weightsVK->GetVkLayout());
+			dsub.PushUpdate(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, m_mako_smaa_weights_pipeline_layout, 0, false);
+		}
+		else
+		{
+			VkDescriptorSet ds = AllocateDescriptorSetFromFramePool(m_mako_smaa_weights_ds_layout);
+			if (ds == VK_NULL_HANDLE) [[unlikely]]
+				return false;
+			dsub.AddCombinedImageSamplerDescriptorWrite(ds, 0, edgesVK->GetView(), m_linear_sampler, edgesVK->GetVkLayout());
+			dsub.AddCombinedImageSamplerDescriptorWrite(ds, 1, areaVK->GetView(), m_linear_sampler, areaVK->GetVkLayout());
+			dsub.AddCombinedImageSamplerDescriptorWrite(ds, 2, searchVK->GetView(), m_point_sampler, searchVK->GetVkLayout());
+			dsub.AddStorageImageDescriptorWrite(ds, 3, weightsVK->GetView(), weightsVK->GetVkLayout());
+			dsub.Update(m_device);
+			vkCmdBindDescriptorSets(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, m_mako_smaa_weights_pipeline_layout, 0, 1, &ds, 0, nullptr);
+		}
+		vkCmdBindPipeline(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, m_mako_smaa_weights_pipeline);
+		vkCmdDispatch(cmdbuf, dispatchX, dispatchY, 1);
+	}
+
+	// Pass 3: Neighborhood blend
+	compute_barrier(weightsVK, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+	ensure_rw_layout(dTexVK);
+	{
+		Vulkan::DescriptorSetUpdateBuilder dsub;
+		if (m_use_push_descriptors)
+		{
+			dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 0, sTexVK->GetView(), m_linear_sampler, sTexVK->GetVkLayout());
+			dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 1, weightsVK->GetView(), m_linear_sampler, weightsVK->GetVkLayout());
+			dsub.AddStorageImageDescriptorWrite(VK_NULL_HANDLE, 2, dTexVK->GetView(), dTexVK->GetVkLayout());
+			dsub.PushUpdate(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, m_mako_smaa_blend_pipeline_layout, 0, false);
+		}
+		else
+		{
+			VkDescriptorSet ds = AllocateDescriptorSetFromFramePool(m_mako_smaa_blend_ds_layout);
+			if (ds == VK_NULL_HANDLE) [[unlikely]]
+				return false;
+			dsub.AddCombinedImageSamplerDescriptorWrite(ds, 0, sTexVK->GetView(), m_linear_sampler, sTexVK->GetVkLayout());
+			dsub.AddCombinedImageSamplerDescriptorWrite(ds, 1, weightsVK->GetView(), m_linear_sampler, weightsVK->GetVkLayout());
+			dsub.AddStorageImageDescriptorWrite(ds, 2, dTexVK->GetView(), dTexVK->GetVkLayout());
+			dsub.Update(m_device);
+			vkCmdBindDescriptorSets(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, m_mako_smaa_blend_pipeline_layout, 0, 1, &ds, 0, nullptr);
+		}
+		vkCmdBindPipeline(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, m_mako_smaa_blend_pipeline);
+		vkCmdDispatch(cmdbuf, dispatchX, dispatchY, 1);
+	}
+
+	dTexVK->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
+	return true;
+}
+
 // Generation of the TFX pipelines: raised whenever they are destroyed, so that an entry's remembered pipeline from an
 // earlier device or an earlier set of pipelines is never bound. A zeroed cache (generation 0) never matches.
 static u32 s_row_cache_gen = 1;
@@ -8206,6 +8522,34 @@ void GSDeviceVK::DestroyResources()
 		vkDestroyPipelineLayout(m_device, m_sgsr_pipeline_layout, nullptr);
 	if (m_sgsr_ds_layout != VK_NULL_HANDLE)
 		vkDestroyDescriptorSetLayout(m_device, m_sgsr_ds_layout, nullptr);
+
+	if (m_mako_scale_pipeline != VK_NULL_HANDLE)
+		vkDestroyPipeline(m_device, m_mako_scale_pipeline, nullptr);
+	if (m_mako_scale_pipeline_layout != VK_NULL_HANDLE)
+		vkDestroyPipelineLayout(m_device, m_mako_scale_pipeline_layout, nullptr);
+	if (m_mako_scale_ds_layout != VK_NULL_HANDLE)
+		vkDestroyDescriptorSetLayout(m_device, m_mako_scale_ds_layout, nullptr);
+
+	if (m_mako_smaa_edges_pipeline != VK_NULL_HANDLE)
+		vkDestroyPipeline(m_device, m_mako_smaa_edges_pipeline, nullptr);
+	if (m_mako_smaa_edges_pipeline_layout != VK_NULL_HANDLE)
+		vkDestroyPipelineLayout(m_device, m_mako_smaa_edges_pipeline_layout, nullptr);
+	if (m_mako_smaa_edges_ds_layout != VK_NULL_HANDLE)
+		vkDestroyDescriptorSetLayout(m_device, m_mako_smaa_edges_ds_layout, nullptr);
+
+	if (m_mako_smaa_weights_pipeline != VK_NULL_HANDLE)
+		vkDestroyPipeline(m_device, m_mako_smaa_weights_pipeline, nullptr);
+	if (m_mako_smaa_weights_pipeline_layout != VK_NULL_HANDLE)
+		vkDestroyPipelineLayout(m_device, m_mako_smaa_weights_pipeline_layout, nullptr);
+	if (m_mako_smaa_weights_ds_layout != VK_NULL_HANDLE)
+		vkDestroyDescriptorSetLayout(m_device, m_mako_smaa_weights_ds_layout, nullptr);
+
+	if (m_mako_smaa_blend_pipeline != VK_NULL_HANDLE)
+		vkDestroyPipeline(m_device, m_mako_smaa_blend_pipeline, nullptr);
+	if (m_mako_smaa_blend_pipeline_layout != VK_NULL_HANDLE)
+		vkDestroyPipelineLayout(m_device, m_mako_smaa_blend_pipeline_layout, nullptr);
+	if (m_mako_smaa_blend_ds_layout != VK_NULL_HANDLE)
+		vkDestroyDescriptorSetLayout(m_device, m_mako_smaa_blend_ds_layout, nullptr);
 
 	if (m_imgui_pipeline != VK_NULL_HANDLE)
 		vkDestroyPipeline(m_device, m_imgui_pipeline, nullptr);

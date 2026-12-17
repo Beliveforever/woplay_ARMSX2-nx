@@ -279,6 +279,8 @@ namespace
 			}
 		}
 		VMManager::ApplySettings();
+		if (path.starts_with("Switch/"))
+			SwitchLSFG_ReloadRuntimeSettings();
 	}
 
 	double ParseNumber(const std::string& value, double fallback)
@@ -949,44 +951,126 @@ namespace
 		};
 	}
 
-	// LSFG 2x for the session: the launcher prepares it, and every game starts with it off.
-	Row FrameGenerationRow()
+	// Session toggle for LSFG inside the dedicated Frame generation quick-menu page.
+	Row FrameGenerationToggleRow()
 	{
 		if (GSGetCurrentRenderAPI() != RenderAPI::DK3D && GSGetCurrentRenderAPI() != RenderAPI::Vulkan)
 		{
 #ifdef __SWITCH2__
-			Row row{.label = "Frame generation", .value = "Vulkan and Drako3D only", .disabled = true};
-			row.detail = "LSFG 2x runs on the Vulkan and Drako3D renderers.";
+			Row row{.label = "LSFG frame generation", .value = "Vulkan and Drako3D only", .disabled = true};
+			row.detail = "LSFG runs on the Vulkan and Drako3D renderers.";
 #else
-			Row row{.label = "Frame generation", .value = "Vulkan and Deko3D only", .disabled = true};
-			row.detail = "LSFG 2x runs on the Vulkan and Deko3D renderers.";
+			Row row{.label = "LSFG frame generation", .value = "Vulkan and Deko3D only", .disabled = true};
+			row.detail = "LSFG runs on the Vulkan and Deko3D renderers.";
 #endif
 			return row;
 		}
 		if (!SwitchLSFG_IsPrepared())
 		{
-			Row row{.label = "Frame generation", .value = "Off in the launcher", .disabled = true};
-			row.detail = "Turn on LSFG 2x in the launcher's Frame generation settings (with Lossless.dll).";
+			Row row{.label = "LSFG frame generation", .value = "Off in the launcher", .disabled = true};
+			row.detail = "Turn on LSFG in the launcher's Frame generation settings (with Lossless.dll). MAKO Scaler and SMAA below still work without it.";
 			return row;
 		}
-		Row row = ToggleRow("Frame generation", SwitchLSFG_IsEnabled(), [](bool on) {
+		Row row = ToggleRow("LSFG frame generation", SwitchLSFG_IsEnabled(), [](bool on) {
 			if (SwitchLSFG_RequestEnabled(on, PerformanceMetrics::GetInternalFPS()))
 				return;
 #ifdef __SWITCH2__
 			s_notice = SwitchLSFG_IsAvailable() ?
-				"Frame generation doubles 30 FPS games, and 50/60 FPS games at 120 Hz (handheld, or docked with 120 Hz Docked Mode)." :
+				"Frame generation supports 25/30 FPS games (and 50/60 FPS games at 120 Hz handheld or 120 Hz Docked Mode)." :
 				"Frame generation is unavailable on this renderer or display: see logs/emulog.txt.";
 #else
 			s_notice = SwitchLSFG_IsAvailable() ?
-				"Frame generation doubles 30 FPS games to 60 FPS." :
+				"Frame generation supports 25/30 FPS games (and Adaptive pacing up to 60 Hz)." :
 				"Frame generation is unavailable on this renderer or display: see logs/emulog.txt.";
 #endif
 		});
 		if (SwitchLSFG_IsPreparing())
 			row.detail = "Preparing the shaders from Lossless.dll (the first time only).";
 		else if (SwitchLSFG_IsHighRatePassthrough())
-			row.detail = "Native rate: the game runs at the display's rate on its own.";
+			row.detail = "Native rate: the game already meets the target display rate.";
+		else
+		{
+			const SwitchLSFGMode mode = SwitchLSFG_GetMode();
+			if (mode == SwitchLSFGMode::Fixed)
+				row.detail = fmt::format("Mode: Fixed {}x.", SwitchLSFG_GetMultiplier());
+			else if (const uint32_t target = SwitchLSFG_GetTargetFps(); target > 0u)
+				row.detail = fmt::format("Mode: Adaptive ({} FPS target).", target);
+			else
+				row.detail = "Mode: Adaptive (auto display refresh).";
+		}
 		return row;
+	}
+
+	std::string FrameGenerationSummary()
+	{
+		const bool supported_api =
+			GSGetCurrentRenderAPI() == RenderAPI::DK3D || GSGetCurrentRenderAPI() == RenderAPI::Vulkan;
+		if (!supported_api)
+			return "Unavailable";
+		if (SwitchLSFG_IsEnabled())
+		{
+			if (SwitchLSFG_IsPreparing())
+				return "Preparing";
+			if (SwitchLSFG_IsHighRatePassthrough())
+				return "Native";
+			if (SwitchLSFG_GetMode() == SwitchLSFGMode::Fixed)
+				return fmt::format("Fixed {}x", SwitchLSFG_GetMultiplier());
+			const uint32_t target = SwitchLSFG_GetTargetFps();
+			return target > 0u ? fmt::format("Adaptive {}", target) : "Adaptive";
+		}
+		const SwitchMakoPostConfig mako = SwitchLSFG_GetMakoPostConfig();
+		if (mako.scaler_enabled && mako.smaa_enabled)
+			return "Scaler + SMAA";
+		if (mako.scaler_enabled)
+			return "MAKO Scaler";
+		if (mako.smaa_enabled)
+			return "MAKO SMAA";
+		return "Off";
+	}
+
+	Rows FrameGenerationMenuRows()
+	{
+		Rows rows;
+		const bool supported_api =
+			GSGetCurrentRenderAPI() == RenderAPI::DK3D || GSGetCurrentRenderAPI() == RenderAPI::Vulkan;
+		const bool lsfg_prepared = supported_api && SwitchLSFG_IsPrepared();
+
+		rows.push_back(FrameGenerationToggleRow());
+
+		const SwitchLSFGMode current_mode = SwitchLSFG_GetMode();
+		const Screen& settings = g_screens[SCR_FRAMEGEN];
+		for (int i = 0; i < settings.n; ++i)
+		{
+			const Opt& option = settings.opts[i];
+			if (!option.live || !option.key || !MatchesBackend(option))
+				continue;
+
+			const std::string_view key(option.key);
+			// Hide Multiplier in Adaptive mode, and hide Adaptive target FPS in Fixed mode.
+			if (key == FRAMEGEN_MULTIPLIER_KEY && current_mode == SwitchLSFGMode::Adaptive)
+				continue;
+			if (key == FRAMEGEN_TARGET_FPS_KEY && current_mode == SwitchLSFGMode::Fixed)
+				continue;
+
+			Row row = OptionRow(option);
+			const bool is_lsfg_opt = option.gateKey && std::string_view(option.gateKey) == FRAMEGEN_KEY;
+			if (is_lsfg_opt && !lsfg_prepared)
+			{
+				row.disabled = true;
+			}
+			else if (!is_lsfg_opt && !supported_api)
+			{
+				// MAKO Scaler / SMAA require Deko3D, Drako3D, or Vulkan.
+				row.disabled = true;
+			}
+			rows.push_back(std::move(row));
+		}
+		return rows;
+	}
+
+	void OpenFrameGeneration()
+	{
+		PushPage("Frame generation", FrameGenerationMenuRows);
 	}
 
 	Rows TabRows(int tab)
@@ -1000,7 +1084,7 @@ namespace
 #ifdef __SWITCH2__
 				rows.push_back(ToggleRow("CPU Boost", Host::IsSwitchCpuBoostEnabled(), Host::SetSwitchCpuBoostEnabled));
 #endif
-				rows.push_back(FrameGenerationRow());
+				rows.push_back(Link("Frame generation", OpenFrameGeneration, FrameGenerationSummary()));
 				for (int screen : {SCR_CPU, SCR_FRAMERATE, SCR_GAMEFIXES})
 					rows.push_back(ScreenLink(screen));
 				break;

@@ -13,9 +13,10 @@ struct PreparedShaders {
 	std::string directory;
 	std::string error;
 	bool cancelled = false;
+	bool usedFp16 = false;
 };
 
-PreparedShaders PrepareShaders(bool performance, const std::atomic<bool> &cancel,
+PreparedShaders PrepareShaders(bool performance, bool requestFp16, const std::atomic<bool> &cancel,
 							   const std::string &dll, const std::string &cacheRoot);
 
 } // namespace Deko3DLSFG

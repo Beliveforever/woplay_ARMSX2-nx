@@ -60,11 +60,18 @@ inline constexpr char GS_BACK_THREAD_KEY[] = "EmuCore/GS/GSSplitChoice";
 inline constexpr char ETHERNET_KEY[] = "DEV9/Eth/EthEnable";
 inline constexpr char HDD_KEY[] = "DEV9/Hdd/HddEnable";
 inline constexpr char CHEATS_KEY[] = "EmuCore/EnableCheats";
-// LSFG 2x (switch/lsfg): prepared at launch here, turned on for the session from the quick menu.
+// LSFG frame generation & open MAKO post-processing (switch/lsfg): prepared at launch here, LSFG toggled per session from the quick menu.
 inline constexpr char FRAMEGEN_KEY[] = "Switch/FrameGeneration";
+inline constexpr char FRAMEGEN_MODE_KEY[] = "Switch/FrameGenerationMode";
+inline constexpr char FRAMEGEN_MULTIPLIER_KEY[] = "Switch/FrameGenerationMultiplier";
+inline constexpr char FRAMEGEN_TARGET_FPS_KEY[] = "Switch/FrameGenerationTargetFps";
 inline constexpr char FRAMEGEN_FLOW_KEY[] = "Switch/FrameGenerationFlowScale";
 inline constexpr char FRAMEGEN_PERFORMANCE_KEY[] = "Switch/FrameGenerationPerformance";
+inline constexpr char FRAMEGEN_FP16_KEY[] = "Switch/FrameGenerationFp16";
 inline constexpr char FRAMEGEN_120HZ_KEY[] = "Switch/FrameGeneration120Hz";
+inline constexpr char MAKO_SCALER_KEY[] = "Switch/MakoScaler";
+inline constexpr char MAKO_SHARPNESS_KEY[] = "Switch/MakoScalerSharpness";
+inline constexpr char MAKO_SMAA_KEY[] = "Switch/MakoSMAA";
 inline constexpr char PATCHES_KEY[] = "EmuCore/EnablePatches";
 // A game's own only: the ELF booted with its disc inserted (a mod's), handed to the core with the game's path.
 inline constexpr char BOOT_ELF_KEY[] = "Wrapper/BootElf";
@@ -174,6 +181,20 @@ inline constexpr Choice C_achievements_position[] = {{"Top left","0"}, {"Top cen
 inline constexpr Choice C_network[] = {{"Sockets","Sockets"}, {"Local Link","Local Link"}};
 inline constexpr Choice C_dns[] = {{"Manual","Manual"}, {"Automatic","Auto"}, {"Internal","Internal"}};
 inline constexpr Choice C_flow[] = {{"Quarter resolution","0.25"}, {"Half resolution","0.5"}, {"Full resolution","1"}};
+inline constexpr Choice C_fg_mode[] = {
+  {"Adaptive","adaptive"},
+  {"Fixed (2x-4x)","fixed"},
+};
+inline constexpr Choice C_fg_mult[] = {{"2x","2"}, {"3x","3"}, {"4x","4"}};
+#ifdef __SWITCH2__
+inline constexpr Choice C_fg_target[] = {
+  {"Auto (Display)","0"}, {"50 FPS (PAL)","50"}, {"60 FPS","60"}, {"90 FPS","90"}, {"120 FPS","120"},
+};
+#else
+inline constexpr Choice C_fg_target[] = {
+  {"Auto (60 Hz)","0"}, {"50 FPS (PAL)","50"}, {"60 FPS","60"},
+};
+#endif
 inline constexpr Choice C_launcherLanguage[] = {
   {"System", "system"}, {"English", "en"}, {"Français", "fr"},
   {"Deutsch", "de"}, {"Español", "es"}, {"Italiano", "it"}, {"Português", "pt"},
@@ -576,21 +597,31 @@ inline constexpr Opt S_ra_advanced[] = {
   O_BOOLG("Achievement unlock sound", "Achievements/UnlockSound", "true", "Achievements/SoundEffects", "false"),
   O_BOOLG("Leaderboard submission sound", "Achievements/LBSubmitSound", "true", "Achievements/SoundEffects", "false"),
 };
-// The same page as the user's other ports (PPSSPP-nx, Cemu-nx, Dolphin-nx, Vita3K-nx).
-// The Switch's flow defaults to quarter resolution, and its display has no 120 Hz.
+// Frame generation & independent open MAKO post-processing (MAKO Scaler + SMAA do not require Lossless.dll).
 inline constexpr Opt S_framegen[] = {
 #ifdef __SWITCH2__
-  O_BOOT("LSFG 2x (Vulkan / Drako3D)", FRAMEGEN_KEY, C_bool, "false"),
-  O_BOOTG("Flow resolution", FRAMEGEN_FLOW_KEY, C_flow, "0.5", FRAMEGEN_KEY, "false"),
+  O_BOOT("LSFG (Vulkan / Drako3D)", FRAMEGEN_KEY, C_bool, "false"),
 #else
-  O_BOOT("LSFG 2x (Vulkan / Deko3D)", FRAMEGEN_KEY, C_bool, "false"),
-  O_BOOTG("Flow resolution", FRAMEGEN_FLOW_KEY, C_flow, "0.25", FRAMEGEN_KEY, "false"),
-#endif
-  O_BOOTG("Performance mode", FRAMEGEN_PERFORMANCE_KEY, C_bool, "true", FRAMEGEN_KEY, "false"),
-#ifdef __SWITCH2__
-  O_BOOTG("120 Hz Docked Mode", FRAMEGEN_120HZ_KEY, C_bool, "false", FRAMEGEN_KEY, "false"),
+  O_BOOT("LSFG (Vulkan / Deko3D)", FRAMEGEN_KEY, C_bool, "false"),
 #endif
   O_STATUS("Lossless.dll"),
+  O_CHOICEG("Frame generation mode", FRAMEGEN_MODE_KEY, C_fg_mode, "adaptive", FRAMEGEN_KEY, "false"),
+  O_CHOICEG("Multiplier", FRAMEGEN_MULTIPLIER_KEY, C_fg_mult, "2", FRAMEGEN_KEY, "false"),
+  O_CHOICEG("Adaptive target FPS", FRAMEGEN_TARGET_FPS_KEY, C_fg_target, "0", FRAMEGEN_KEY, "false"),
+#ifdef __SWITCH2__
+  O_CHOICEG("Flow resolution", FRAMEGEN_FLOW_KEY, C_flow, "0.5", FRAMEGEN_KEY, "false"),
+#else
+  O_CHOICEG("Flow resolution", FRAMEGEN_FLOW_KEY, C_flow, "0.25", FRAMEGEN_KEY, "false"),
+#endif
+  O_BOOLG("Performance mode", FRAMEGEN_PERFORMANCE_KEY, "true", FRAMEGEN_KEY, "false"),
+#ifdef __SWITCH2__
+  O_BOOTG("Half precision (FP16)", FRAMEGEN_FP16_KEY, C_bool, "false", FRAMEGEN_KEY, "false"),
+  O_BOOLG("120 Hz Docked Mode", FRAMEGEN_120HZ_KEY, "false", FRAMEGEN_KEY, "false"),
+#endif
+  // Open MAKO Scaler (GPL-3.0-or-later) & SMAA 1x (MIT): live at runtime, independent of LSFG and Lossless.dll.
+  O_BOOL("MAKO Scaler", MAKO_SCALER_KEY, "false"),
+  O_RANGEG("MAKO Scaler sharpness", MAKO_SHARPNESS_KEY, 0, 100, 5, "50", MAKO_SCALER_KEY, "false"),
+  O_BOOL("MAKO SMAA", MAKO_SMAA_KEY, "false"),
 };
 inline constexpr Opt S_launcher[] = {
   O_CHOICE("Language",          "Wrapper/Language",       C_launcherLanguage, "system"),

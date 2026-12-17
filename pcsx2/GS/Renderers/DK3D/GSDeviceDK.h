@@ -19,7 +19,7 @@
 #include "common/Threading.h"
 #include "switch/lsfg/SwitchLSFG.h"
 #include "switch/lsfg/deko3d/LSFGFrameGenerator.h"
-#include "switch/lsfg/deko3d/LSFGFramePacer.h"
+#include "switch/lsfg/SwitchLSFGScheduler.h"
 #include "switch/lsfg/deko3d/LSFGShaders.h"
 
 #include <atomic>
@@ -120,6 +120,9 @@ protected:
 	void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) override;
 	bool DoCAS(GSTexture* sTex, GSTexture* dTex, bool sharpen_only,
 		const std::array<u32, NUM_CAS_CONSTANTS>& constants) override;
+	bool DoMakoScale(GSTexture* sTex, GSTexture* dTex, const GSVector4i& src_rect, float sharpness) override;
+	bool DoMakoSMAA(GSTexture* sTex, GSTexture* edgesTex, GSTexture* weightsTex,
+		GSTexture* areaTex, GSTexture* searchTex, GSTexture* dTex) override;
 
 #ifdef __SWITCH__
 private:
@@ -362,6 +365,14 @@ private:
 	DkShader m_cas_csh{};
 	bool m_cas_shader_ok = false;
 
+	// Open MAKO Scaler (GPL-3.0-or-later) & SMAA 1x (MIT) compute shaders
+	DkShader m_mako_scale_csh{};
+	bool m_mako_scale_shader_ok = false;
+	DkShader m_mako_smaa_edges_csh{};
+	DkShader m_mako_smaa_weights_csh{};
+	DkShader m_mako_smaa_blend_csh{};
+	bool m_mako_smaa_shaders_ok = false;
+
 	DkMemBlock m_descriptor_memblock = nullptr;
 	DkMemBlock m_sampler_memblock = nullptr;
 	DkGpuAddr m_image_descriptor_set = 0;
@@ -441,7 +452,7 @@ private:
 	void StopFrameGenerationPreparation();
 
 	std::unique_ptr<Deko3DLSFG::FrameGenerator> m_lsfg_generator;
-	Deko3DLSFG::FramePacer m_lsfg_pacer;
+	SwitchLSFGScheduler m_lsfg_scheduler;
 	Deko3DLSFG::Config m_lsfg_config;
 	SwitchLSFGState m_lsfg_state;
 	const DkImage* m_lsfg_input = nullptr;
@@ -449,12 +460,14 @@ private:
 	bool m_lsfg_failed = false;
 	bool m_lsfg_high_refresh = false;
 	std::string m_lsfg_shader_directory;
+	bool m_lsfg_prepared_fp16 = false;
 	// The shaders are made on the console from Lossless.dll, once per DLL and setting, on a thread of their own.
 	Threading::Thread m_lsfg_preparation_thread;
 	std::atomic_bool m_lsfg_preparation_cancel{false};
 	std::atomic_bool m_lsfg_preparation_done{false};
 	bool m_lsfg_preparing = false;
 	bool m_lsfg_preparation_performance = true;
+	bool m_lsfg_preparation_fp16 = false;
 	Deko3DLSFG::PreparedShaders m_lsfg_prepared;
 #endif
 #endif

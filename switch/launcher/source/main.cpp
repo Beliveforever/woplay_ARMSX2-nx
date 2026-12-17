@@ -618,9 +618,23 @@ static const SettingHelpEntry SETTING_HELP[] = {
    "audren plays the sound through the console's audio renderer, which resamples and mixes it on the audio DSP. audout is the older output that the CPU feeds directly; use it if a game has no sound or crackles with audren."},
   {FRAMEGEN_KEY, "Frame generation",
 #ifdef __SWITCH2__
-   "Generates one intermediate display frame for each real frame to target a smoother 2x presentation. It does not increase emulation speed and may add artifacts or latency. Available with Vulkan and Drako3D. Open the in-game quick menu with L + R + Plus to turn generated frames on or off."},
+   "Synthesizes intermediate frames from user-supplied Lossless.dll for smoother 2x-4x or adaptive presentation (NTSC 30/60 and PAL 25/50 FPS). It does not increase emulation speed and may add artifacts or latency. Available with Vulkan and Drako3D. Open the in-game quick menu with L + R + Plus to toggle generated frames."},
 #else
-   "Generates one intermediate display frame for each real frame to target a smoother 2x presentation. It does not increase emulation speed and may add artifacts or latency. Available with Vulkan and Deko3D. Open the in-game quick menu with L + R + Plus to turn generated frames on or off."},
+   "Synthesizes intermediate frames from user-supplied Lossless.dll for smoother 2x or adaptive 60 Hz presentation (NTSC 30 and PAL 25 FPS). It does not increase emulation speed and may add artifacts or latency. Available with Vulkan and Deko3D. Open the in-game quick menu with L + R + Plus to toggle generated frames."},
+#endif
+  {FRAMEGEN_MODE_KEY, "Frame generation scheduler",
+   "Adaptive dynamically paces integer and fractional frames (e.g. PAL 25->60 Hz or variable framerates) to hit the target FPS and passes native-rate games through with zero overhead. Fixed (2x-4x) uses a locked multiplier clamped to display refresh."},
+  {FRAMEGEN_MULTIPLIER_KEY, "Frame generation multiplier",
+#ifdef __SWITCH2__
+   "Sets the fixed frame-generation multiplier: 2x, 3x, or 4x. Higher multipliers (3x/4x) require more GPU time and memory and are most useful at 120 Hz or for 25/30 FPS games."},
+#else
+   "Sets the fixed frame-generation multiplier: 2x, 3x, or 4x. On Switch 1 (60 Hz), 2x is recommended for 25/30 FPS games; 3x is mainly for heavy slowdowns, and 4x has higher VRAM and GPU cost."},
+#endif
+  {FRAMEGEN_TARGET_FPS_KEY, "Adaptive target frame rate",
+#ifdef __SWITCH2__
+   "Target output frame rate used by Adaptive mode. Auto follows the active display refresh rate (60 Hz or 120 Hz)."},
+#else
+   "Target output frame rate used by Adaptive mode. Auto targets 60 Hz; choose 50 FPS for clean 2x PAL pacing."},
 #endif
   {FRAMEGEN_FLOW_KEY, "Frame generation quality",
 #ifdef __SWITCH2__
@@ -631,9 +645,17 @@ static const SettingHelpEntry SETTING_HELP[] = {
   {FRAMEGEN_PERFORMANCE_KEY, "Frame generation performance",
    "Uses LSFG's lighter performance-oriented processing path. Disable it only when you prefer image quality and have enough GPU headroom."},
 #ifdef __SWITCH2__
+  {FRAMEGEN_FP16_KEY, "Half-precision compute (FP16)",
+   "Requests Lossless.dll's FP16 compute shaders on Switch 2 (Vulkan NVK shaderFloat16 and Drako3D). Automatically falls back to FP32 if the driver or shader compiler does not support FP16."},
   {FRAMEGEN_120HZ_KEY, "Frame generation",
-   "Docked, switches the output to 120 Hz (1440p or 1080p, the TV's 120 Hz mode) so that frame generation doubles 50/60 FPS games to 120. It is used only while the game runs at 50/60 FPS. Off, the output stays at the TV's resolution (up to 4K at 60 Hz) and frame generation doubles 30 FPS games only. Handheld always runs at 120 Hz."},
+   "Docked, switches the output to 120 Hz (1440p or 1080p, the TV's 120 Hz mode) so that frame generation can double 50/60 FPS games to 100/120 FPS. It is used only while the game runs at 50/60 FPS. Off, the output stays at the TV's resolution (up to 4K at 60 Hz). Handheld always runs at 120 Hz."},
 #endif
+  {MAKO_SCALER_KEY, "Open MAKO Spatial Scaler",
+   "Single-pass sharpened cubic spatial upscaler with contrast-aware anti-ringing and bounded local sharpening (GPL-3.0-or-later, from MAKO). Works on Vulkan and native Deko3D/Drako3D independently of frame generation and without Lossless.dll."},
+  {MAKO_SHARPNESS_KEY, "MAKO Scaler sharpness",
+   "Controls the filter sharpness and bounded local contrast enhancement for the MAKO Spatial Scaler (0% to 100%)."},
+  {MAKO_SMAA_KEY, "Open MAKO SMAA 1x",
+   "Three-pass compute Subpixel Morphological Antialiasing (HIGH preset, MIT license via MAKO). Smooths jagged edges on Vulkan and native Deko3D/Drako3D independently of frame generation and without Lossless.dll."},
   {"EmuCore/GS/Renderer", "Graphics backend",
 #ifdef __SWITCH2__
    "Chooses the core the game runs in. Drako3D renders PS2 GS draws natively on the Switch 2 GPU; Vulkan runs PCSX2's Vulkan renderer on mesa-nx's NVK driver; OpenGL runs PCSX2's OpenGL renderer on mesa-nx's NVC0 driver, or on Zink over NVK. Each renderer's core is its own program, started by the launcher. Frame generation works with Vulkan and Drako3D."},
@@ -4167,20 +4189,37 @@ static void optActivate(const Opt &o,const SDL_FRect &row) {
 }
 
 static int s_setSel[2][SCR_COUNT]{};
+static bool optVisible(const Opt &o) {
+  if(!o.key) return true;
+  const bool fixedMode=strcmp(iniGet(FRAMEGEN_MODE_KEY,"adaptive"),"fixed")==0;
+  if(!strcmp(o.key,FRAMEGEN_MULTIPLIER_KEY)) return fixedMode;
+  if(!strcmp(o.key,FRAMEGEN_TARGET_FPS_KEY)) return !fixedMode;
+  return true;
+}
+
 static void runSettings(int scr, const char *ctx) {
-  Screen S=launcherScreen(scr);
+  Screen base=launcherScreen(scr);
   // CPU Boost is global only.
-  if(g_active!=&g_global && isCpuBoostOption(S.opts[0])){
-    ++S.opts;
-    --S.n;
+  if(g_active!=&g_global && isCpuBoostOption(base.opts[0])){
+    ++base.opts;
+    --base.n;
   }
-  // The boot ELF is per game only.
+  const bool hideBootElf=(g_active==&g_global && std::any_of(base.opts,base.opts+base.n,isBootElfOption));
   std::vector<Opt> rows;
-  if(g_active==&g_global && std::any_of(S.opts,S.opts+S.n,isBootElfOption)){
-    std::copy_if(S.opts,S.opts+S.n,std::back_inserter(rows),[](const Opt &o){ return !isBootElfOption(o); });
+  Screen S=base;
+  auto rebuildRows=[&]{
+    rows.clear();
+    rows.reserve(base.n);
+    for(int i=0;i<base.n;++i){
+      const Opt &o=base.opts[i];
+      if(hideBootElf && isBootElfOption(o)) continue;
+      if(!optVisible(o)) continue;
+      rows.push_back(o);
+    }
     S.opts=rows.data();
     S.n=(int)rows.size();
-  }
+  };
+  rebuildRows();
   int &sel=s_setSel[g_active==&g_global?0:1][scr];
   if(sel<0||sel>=S.n) sel=0;
   while(sel<S.n-1 && !optEnabled(S.opts[sel])) sel++;
@@ -4193,22 +4232,33 @@ static void runSettings(int scr, const char *ctx) {
   });
   for(;;){
     if(!beginUiFrame()||railLeaving()) return;
+    rebuildRows();
+    if(sel<0||sel>=S.n) sel=std::max(0,S.n-1);
     SDL_Event e;
     navRepeat();
     while(pollUiEvent(e)){
       const RowInput input=rowInput(e,list,S.n,sel,row);
       if(input.kind==RowInput::Back) return;
       const Opt &o=S.opts[sel];
-      if(input.kind==RowInput::Step) optAdjust(o,input.value);
+      if(input.kind==RowInput::Step){
+        optAdjust(o,input.value);
+        rebuildRows();
+        if(sel>=S.n) sel=std::max(0,S.n-1);
+      }
       else if(input.kind==RowInput::Choose){
         if(o.type==OT_SUBMENU) runSettings(o.sub,ctx);
         else optActivate(o,list.RowRect(sel));
         if(railLeaving()) return;
+        rebuildRows();
+        if(sel>=S.n) sel=std::max(0,S.n-1);
       }
       else if(input.kind==RowInput::Button&&input.value==BTN_X)
         showOptionHelp(tr(S.title),o,ctx&&*ctx?tr("Per-game setting"):tr("Global setting"));
-      else if(input.kind==RowInput::Button&&input.value==BTN_Y&&resetOption(o))
+      else if(input.kind==RowInput::Button&&input.value==BTN_Y&&resetOption(o)){
         toast(tr("Setting reset to default"));
+        rebuildRows();
+        if(sel>=S.n) sel=std::max(0,S.n-1);
+      }
     }
     g_page();
     drawPageHints(optionHints(S.opts[sel]));

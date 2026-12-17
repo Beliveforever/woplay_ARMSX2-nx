@@ -2044,7 +2044,9 @@ if(HORIZON)
 	# libraries.
 	target_sources(PCSX2 PRIVATE
 		"${CMAKE_SOURCE_DIR}/switch/lsfg/SwitchLSFG.cpp"
-		"${CMAKE_SOURCE_DIR}/switch/lsfg/SwitchLSFG.h")
+		"${CMAKE_SOURCE_DIR}/switch/lsfg/SwitchLSFG.h"
+		"${CMAKE_SOURCE_DIR}/switch/lsfg/SwitchLSFGScheduler.cpp"
+		"${CMAKE_SOURCE_DIR}/switch/lsfg/SwitchLSFGScheduler.h")
 	if(USE_VULKAN)
 		target_sources(PCSX2 PRIVATE
 			"${CMAKE_SOURCE_DIR}/switch/lsfg/SwitchLSFGVulkan.cpp"

@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: GPL-3.0+
-// Adapted from PPSSPP-nx's Common/GPU/Vulkan/SwitchLSFG.cpp.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Adapted from PPSSPP-nx's Common/GPU/Vulkan/SwitchLSFG.cpp and unified onto SwitchLSFGScheduler.
 
 #include "switch/lsfg/SwitchLSFGVulkan.h"
 #include "switch/lsfg/SwitchLSFG.h"
+#include "switch/lsfg/SwitchLSFGScheduler.h"
 #include "switch/lsfg/lsfg_bridge.h"
 
 #include "common/Console.h"
@@ -20,6 +21,7 @@
 namespace
 {
 	bool s_device_feature_enabled = false;
+	bool s_device_fp16_enabled = false;
 	VkInstance s_instance = VK_NULL_HANDLE;
 	VkPhysicalDevice s_physical_device = VK_NULL_HANDLE;
 	VkDevice s_device = VK_NULL_HANDLE;
@@ -33,18 +35,18 @@ namespace
 	bool s_swapchain_compatible = false;
 	LsfgNxRuntime* s_runtime = nullptr;
 	bool s_init_attempted = false;
+	// Track runtime configuration so changing capacity/flow/perf/fp16 rebuilds cleanly.
+	uint32_t s_runtime_capacity = 0;
+	float s_runtime_flow_scale = 0.0f;
+	bool s_runtime_performance = true;
+	bool s_runtime_fp16 = false;
+
 	// Whether the last present went through the bridge: after passthrough its history is stale.
 	bool s_generated_last = false;
-	uint32_t s_observed_speed_control_state = 0;
-
-	uint64_t s_last_source_present_ns = 0;
-	double s_source_interval_ns = 0.0;
-	unsigned s_source_samples = 0;
-	unsigned s_high_rate_slow_samples = 0;
-	bool s_previous_requested = false;
-	int s_rate_decision = -1;
 	// Docked with the 120 Hz option: kept from the first 50/60 FPS measurement until frame generation stops.
 	bool s_high_refresh_requested = false;
+
+	SwitchLSFGScheduler s_scheduler;
 
 	void DestroyRuntime()
 	{
@@ -52,16 +54,7 @@ namespace
 			return;
 		lsfg_nx_destroy(s_runtime);
 		s_runtime = nullptr;
-	}
-
-	void ResetTiming()
-	{
-		s_last_source_present_ns = 0;
-		s_source_interval_ns = 0.0;
-		s_source_samples = 0;
-		s_high_rate_slow_samples = 0;
-		s_previous_requested = false;
-		s_rate_decision = -1;
+		s_runtime_capacity = 0;
 	}
 
 	void ResetSwapchain()
@@ -72,45 +65,36 @@ namespace
 		s_swapchain_images.clear();
 		s_swapchain_compatible = false;
 		s_init_attempted = false;
-		ResetTiming();
+		s_generated_last = false;
+		s_scheduler.Reset();
 	}
 
-	uint64_t MonotonicNs()
+	double MonotonicSec()
 	{
-		return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-			std::chrono::steady_clock::now().time_since_epoch()).count());
+		const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count();
+		return static_cast<double>(ns) * 1e-9;
 	}
 
-	uint64_t ObserveSourcePresent()
+	uint32_t CurrentDisplayRefreshHz()
 	{
-		const uint64_t now = MonotonicNs();
-		uint64_t interval = 0;
-		if (s_last_source_present_ns && now > s_last_source_present_ns)
+#ifdef __SWITCH2__
+		return static_cast<uint32_t>(std::max(60, nx2DisplayRefreshRate()));
+#else
+		return 60u;
+#endif
+	}
+
+	bool TryCreateRuntime(VkQueue queue, const SwitchLSFGState& state, uint32_t capacity)
+	{
+		const bool allow_fp16 = state.fp16 && s_device_fp16_enabled;
+		if (s_runtime &&
+			(s_runtime_capacity != capacity || s_runtime_flow_scale != state.flow_scale ||
+				s_runtime_performance != state.performance || s_runtime_fp16 != allow_fp16))
 		{
-			interval = now - s_last_source_present_ns;
-			if (interval >= 4'000'000 && interval <= 100'000'000)
-			{
-				s_source_interval_ns = s_source_samples == 0 ? static_cast<double>(interval) :
-					s_source_interval_ns * 0.875 + static_cast<double>(interval) * 0.125;
-				if (s_source_samples < 120)
-					++s_source_samples;
-			}
-			else
-			{
-				interval = 0;
-			}
+			DestroyRuntime();
+			s_init_attempted = false;
 		}
-		s_last_source_present_ns = now;
-		return interval;
-	}
-
-	bool SourceIsHighRate()
-	{
-		return s_source_samples >= 8 && s_source_interval_ns > 0.0 && s_source_interval_ns < 30'000'000.0;
-	}
-
-	bool TryCreateRuntime(VkQueue queue, float flow_scale, bool performance)
-	{
 		if (s_runtime)
 			return true;
 		if (s_init_attempted || !s_swapchain_compatible || queue != s_queue || !s_instance || !s_physical_device ||
@@ -131,14 +115,26 @@ namespace
 			.swapchain_image_count = static_cast<uint32_t>(s_swapchain_images.size()),
 			.shader_dll_path = SwitchLSFG_DllPath(),
 			.pipeline_cache_path = SWITCH_LSFG_VK_PIPELINE_CACHE,
-			.flow_scale = flow_scale,
-			.performance_mode = performance,
+			.flow_scale = state.flow_scale,
+			.performance_mode = state.performance,
+			.max_generated_frames = capacity,
+			.allow_fp16 = allow_fp16,
 		};
 		s_runtime = lsfg_nx_create(&info);
 		if (s_runtime)
-			INFO_LOG("LSFG: lsfg-vk ready at {}x{}", s_extent.width, s_extent.height);
+		{
+			s_runtime_capacity = capacity;
+			s_runtime_flow_scale = state.flow_scale;
+			s_runtime_performance = state.performance;
+			s_runtime_fp16 = allow_fp16;
+			INFO_LOG("LSFG: lsfg-vk ready at {}x{} (cap {}x, flow {}, {}, {})",
+				s_extent.width, s_extent.height, capacity + 1u, state.flow_scale,
+				state.performance ? "performance" : "quality", allow_fp16 ? "fp16" : "fp32");
+		}
 		else
+		{
 			ERROR_LOG("LSFG: lsfg-vk could not start (Lossless.dll, or the device)");
+		}
 		return s_runtime != nullptr;
 	}
 } // namespace
@@ -168,7 +164,7 @@ bool SwitchLSFG_PrepareDeviceFeatures(VkPhysicalDevice physical_device, bool tim
 }
 
 void SwitchLSFG_SetDevice(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device, VkQueue queue,
-	uint32_t queue_family, PFN_vkGetInstanceProcAddr get_instance_proc_addr)
+	uint32_t queue_family, PFN_vkGetInstanceProcAddr get_instance_proc_addr, bool fp16_enabled)
 {
 	s_instance = instance;
 	s_physical_device = physical_device;
@@ -176,6 +172,7 @@ void SwitchLSFG_SetDevice(VkInstance instance, VkPhysicalDevice physical_device,
 	s_queue = queue;
 	s_queue_family = queue_family;
 	s_get_instance_proc_addr = get_instance_proc_addr;
+	s_device_fp16_enabled = fp16_enabled;
 }
 
 void SwitchLSFG_ResetDevice()
@@ -189,6 +186,7 @@ void SwitchLSFG_ResetDevice()
 	s_queue_family = VK_QUEUE_FAMILY_IGNORED;
 	s_get_instance_proc_addr = nullptr;
 	s_device_feature_enabled = false;
+	s_device_fp16_enabled = false;
 	s_high_refresh_requested = false;
 #ifdef __SWITCH2__
 	// The launcher starts at the TV's own resolution.
@@ -250,49 +248,37 @@ bool SwitchLSFG_Present(VkQueue queue, const VkPresentInfoKHR& present_info, VkR
 	{
 		DestroyRuntime();
 		s_init_attempted = false;
-		ResetTiming();
+		s_scheduler.Reset();
 	}
 
-	// Docked with the 120 Hz option, a 50/60 FPS game moves the output to 120 Hz (1440p or 1080p) while frame generation
-	// is on; the resize reaches the swapchain through Host::BeginPresentFrame.
-	if (!state.enabled || !state.high_refresh)
-		s_high_refresh_requested = false;
-	else if (state.active && SourceIsHighRate())
-		s_high_refresh_requested = true;
-#ifdef __SWITCH2__
-	if (nx2DisplaySetFrameGeneration(s_high_refresh_requested))
-		nx2DisplayReapply();
-#endif
+	const uint32_t display_hz = CurrentDisplayRefreshHz();
+	SwitchLSFGSchedulerConfig sched_cfg;
+	sched_cfg.mode = state.mode;
+	sched_cfg.multiplier = state.multiplier;
+	sched_cfg.targetFps = state.target_fps;
+	sched_cfg.displayRefreshHz = display_hz;
+	s_scheduler.Configure(sched_cfg);
 
 	const bool generated_last = std::exchange(s_generated_last, false);
 	if (!s_swapchain_compatible || present_info.swapchainCount != 1 || !present_info.pSwapchains ||
 		present_info.pSwapchains[0] != s_swapchain)
 		return false;
 
-	if (state.speed_control_state != s_observed_speed_control_state)
-	{
-		ResetTiming();
-		if (s_runtime)
-			lsfg_nx_reset_history(s_runtime);
-		s_observed_speed_control_state = state.speed_control_state;
-	}
+	const SwitchLSFGFramePlan plan = s_scheduler.Evaluate(
+		MonotonicSec(), state.active, true, state.speed_control_state, state.reset_session);
 
-	const bool requested = state.active;
-	uint64_t source_interval = 0;
-	if (!requested || s_rate_decision != 0)
-		source_interval = ObserveSourcePresent();
+	// Docked with the 120 Hz option, a 50/60 FPS game moves the output to 120 Hz (1440p or 1080p) while frame generation
+	// is on; the resize reaches the swapchain through Host::BeginPresentFrame.
+	if (!state.enabled || !state.high_refresh)
+		s_high_refresh_requested = false;
+	else if (state.active && plan.smoothedSourceFps >= 44.0f)
+		s_high_refresh_requested = true;
+#ifdef __SWITCH2__
+	if (nx2DisplaySetFrameGeneration(s_high_refresh_requested))
+		nx2DisplayReapply();
+#endif
 
-	if (requested != s_previous_requested)
-	{
-		if (requested)
-			s_rate_decision = s_source_samples >= 8 ? (SourceIsHighRate() ? 1 : 0) : -1;
-		else
-			ResetTiming();
-		s_high_rate_slow_samples = 0;
-		s_previous_requested = requested;
-	}
-
-	if (!requested)
+	if (!state.active)
 	{
 		if (!state.enabled)
 		{
@@ -303,39 +289,31 @@ bool SwitchLSFG_Present(VkQueue queue, const VkPresentInfoKHR& present_info, VkR
 		return false;
 	}
 
-	if (s_rate_decision < 0 && s_source_samples >= 8)
-		s_rate_decision = SourceIsHighRate() ? 1 : 0;
-	// A 50/60 FPS game shows at its own rate at 60 Hz, until it slows down to a rate frame generation doubles.
-#ifdef __SWITCH2__
-	const int display_rate = nx2DisplayRefreshRate();
-#else
-	constexpr int display_rate = 60;
-#endif
-	if (s_rate_decision == 1 && display_rate < 120)
+	if (plan.highRatePassthrough && !plan.updateHistory)
 	{
 		SwitchLSFG_SetStatus(true, true);
-		if (source_interval >= 31'500'000)
-			++s_high_rate_slow_samples;
-		else if (source_interval)
-			s_high_rate_slow_samples = 0;
-		if (s_high_rate_slow_samples < 16)
-			return false;
-		s_rate_decision = 0;
-		s_high_rate_slow_samples = 0;
-	}
-	if (s_rate_decision < 0)
 		return false;
+	}
 
-	SwitchLSFG_SetStatus(true, false);
+	if (!plan.updateHistory)
+	{
+		SwitchLSFG_SetStatus(true, false);
+		return false;
+	}
+
+	SwitchLSFG_SetStatus(true, plan.highRatePassthrough);
+	const uint32_t capacity = SwitchLSFGScheduler::RequiredGeneratedCapacity(sched_cfg);
 	const bool fresh_runtime = !s_runtime;
-	if (!TryCreateRuntime(queue, state.flow_scale, state.performance))
+	if (!TryCreateRuntime(queue, state, capacity))
 	{
 		SwitchLSFG_SetStatus(false, false);
 		return false;
 	}
-	if (!fresh_runtime && !generated_last)
+	if (!fresh_runtime && (!generated_last || plan.resetHistory))
 		lsfg_nx_reset_history(s_runtime);
-	if (lsfg_nx_present(s_runtime, queue, &present_info, &result))
+
+	if (lsfg_nx_present(s_runtime, queue, &present_info,
+			plan.count > 0u ? plan.timestamps.data() : nullptr, plan.count, &result))
 	{
 		if (result == VK_ERROR_INITIALIZATION_FAILED)
 		{
