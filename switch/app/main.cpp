@@ -121,6 +121,7 @@ namespace
 	static_assert(NUM_LOCAL_PLAYERS == Pad::NUM_CONTROLLER_PORTS);
 	static_assert(NUM_LOCAL_PLAYERS == std::size(SwitchSettings::PAD_BINDINGS[0].keys));
 	std::string s_launch_image;
+	std::string s_launch_error;
 	// A mod's ELF, booted with the game's disc inserted (VMBootParameters::elf_override).
 	std::string s_launch_elf;
 	std::unique_ptr<INISettingsInterface> s_launcher_game_settings;
@@ -371,7 +372,7 @@ namespace
 #ifndef __SWITCH2__
 		if (wo_nx_active())
 			Log::SetHostOutputLevel(LOGLEVEL_NONE, nullptr);
-		wo_nx_close(status ? "ARMSX2 startup failed" : nullptr);
+		wo_nx_close(!s_launch_error.empty() ? s_launch_error.c_str() : (status ? "ARMSX2 启动失败" : nullptr));
 #endif
 		Horizon::SaltyNX::Stop();
 		Horizon::ShutdownNetwork();
@@ -402,6 +403,13 @@ namespace
 	[[noreturn]] void ExitCoreWithError(const char* reason)
 	{
 		ERROR_LOG("{}", reason);
+#ifndef __SWITCH2__
+		if (wo_nx_active())
+		{
+			s_launch_error = reason;
+			ExitCore(1);
+		}
+#endif
 		FileSystem::WriteStringToFile(LAUNCH_ERROR_PATH, reason);
 		ReturnToLauncher();
 		ExitCore(1);
@@ -411,6 +419,11 @@ namespace
 	void ReportLaunchError(const std::string& message)
 	{
 		ERROR_LOG("Launch failed: {}", message);
+#ifndef __SWITCH2__
+		if (wo_nx_active())
+			s_launch_error = message;
+		else
+#endif
 		if (!FileSystem::WriteStringToFile(LAUNCH_ERROR_PATH, message))
 			ERROR_LOG("Could not write {}", LAUNCH_ERROR_PATH);
 		HorizonHost::RequestExit();
@@ -471,6 +484,10 @@ namespace
 		const std::string message = error.IsValid() ? error.GetDescription() : "The virtual machine could not be started.";
 		ERROR_LOG("Failed to boot launch image: {} (result {})", message, static_cast<int>(result));
 
+#ifndef __SWITCH2__
+		if (wo_nx_active() && (result == VMBootResult::BIOSNotFound || result == VMBootResult::BIOSNotUsable))
+			return ReportLaunchError("无法使用 PS2 BIOS，请在「在线资源 → 必备组件」安装 PS2 必备组件。");
+#endif
 		ReportLaunchError(message);
 	}
 
@@ -482,7 +499,7 @@ namespace
 		if (!FileSystem::FileExists(image_path))
 		{
 			ERROR_LOG("Launch image not found: {}", image_path);
-			ReportLaunchError(fmt::format("The game file was not found:\n{}", image_path));
+			ReportLaunchError(fmt::format("游戏文件不存在\n{}", image_path));
 			return false;
 		}
 		if (!elf_path.empty() && !FileSystem::FileExists(elf_path.c_str()))
@@ -890,15 +907,6 @@ int main(int argc, char* argv[])
 	Horizon::ReserveCore3ForCallingThread();
 	appletLockExit();
 
-	mkdir("sdmc:/switch", 0777);
-	mkdir(YADOKARI_ROOT, 0777);
-	mkdir(LOGS_DIR, 0777);
-	mkdir("sdmc:/switch/armsx2-nx/inis", 0777);
-
-	HorizonException::Initialize(LOGS_DIR);
-	Horizon::ExitTrace("=== main entered");
-	Horizon::AuditHeapToExitTrace("startup");
-
 	Log::SetTimestampsEnabled(true);
 #ifndef __SWITCH2__
 	if (wo_nx_open("armsx2") < 0)
@@ -916,6 +924,11 @@ int main(int argc, char* argv[])
 	else
 #endif
 	{
+		mkdir("sdmc:/switch", 0777);
+		mkdir(YADOKARI_ROOT, 0777);
+		mkdir(LOGS_DIR, 0777);
+		mkdir("sdmc:/switch/armsx2-nx/inis", 0777);
+		HorizonException::Initialize(LOGS_DIR);
 		// The previous run's log stays as emulog.prev.txt (on the Switch 2 a crash leaves no report, only its log).
 		{
 			const std::string log_path = Path::Combine(LOGS_DIR, "emulog.txt");
@@ -932,6 +945,7 @@ int main(int argc, char* argv[])
 	if (wo_nx_active())
 	{
 		s_launch_image = wo_rom();
+		mkdir(Path::Combine(wo_system_dir(), "cache").c_str(), 0777);
 		static const std::string file = Path::Combine(wo_system_dir(), "PCSX2.ini");
 		SETTINGS_PATH = file.c_str();
 	}
@@ -953,7 +967,7 @@ int main(int argc, char* argv[])
 	EmuFolders::Settings = Path::Combine(YADOKARI_ROOT, "inis");
 #ifndef __SWITCH2__
 	if (wo_nx_active())
-		EmuFolders::Settings = EmuFolders::DataRoot = wo_system_dir();
+		EmuFolders::Settings = EmuFolders::DataRoot = EmuFolders::AppRoot = wo_system_dir();
 #endif
 	if (romfs_available)
 		EmuFolders::Resources = "romfs:/resources";
@@ -1057,5 +1071,5 @@ int main(int argc, char* argv[])
 		romfsExit();
 	Horizon::ExitTrace("clean exit");
 	HorizonException::Breadcrumb("main returning");
-	ExitCore(0);
+	ExitCore(s_launch_error.empty() ? 0 : 1);
 }

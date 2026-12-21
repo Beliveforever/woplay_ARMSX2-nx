@@ -20,7 +20,7 @@ inline constexpr const char* SWITCH_LSFG_VK_PIPELINE_CACHE = "/switch/armsx2-nx/
 inline constexpr const char* SWITCH_LSFG_DEKO_CACHE_ROOT = "/switch/armsx2-nx/cache/drako3d/lsfg-1";
 #else
 // (one SD card serves both consoles, whose GPUs take other shaders and pipelines)
-inline constexpr const char* SWITCH_LSFG_VK_PIPELINE_CACHE = "/switch/armsx2-nx/cache/lsfg-vk-pipeline-cache-switch.bin";
+inline constexpr const char* SWITCH_LSFG_VK_PIPELINE_CACHE = "sdmc:/WoPlay/system/armsx2/cache/lsfg-vk-pipeline-cache-switch.bin";
 inline constexpr const char* SWITCH_LSFG_DEKO_CACHE_ROOT = "/switch/armsx2-nx/cache/deko3d/lsfg-1";
 #endif
 
