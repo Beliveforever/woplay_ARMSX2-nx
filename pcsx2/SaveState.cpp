@@ -1211,7 +1211,7 @@ static bool SaveState_AddToZip(zip_t* zf, ArchiveEntryList* srclist, SaveStateSc
 
 bool SaveState_ZipToDisk(
 	std::unique_ptr<ArchiveEntryList> srclist, std::unique_ptr<SaveStateScreenshotData> screenshot,
-	const char* filename, Error* error)
+	const char* filename, Error* error, [[maybe_unused]] bool backup_old_state)
 {
 #ifdef __SWITCH__
 	// libzip writes in many small pieces, each a slow filesystem call on Horizon: zip in memory, write the file once.
@@ -1226,8 +1226,10 @@ bool SaveState_ZipToDisk(
 		return false;
 	}
 	// Horizon cannot rename over a file. Keep the previous slot until the new one is in place.
-	const std::string previous = fmt::format("{}.previous", filename);
+	const std::string previous = fmt::format("{}.backup", filename);
 	const bool replace = FileSystem::FileExists(filename);
+	if (replace)
+		FileSystem::DeleteFilePath(previous.c_str());
 	if (replace && !FileSystem::RenamePath(filename, previous.c_str()))
 	{
 		FileSystem::DeleteFilePath(temp.c_str());
@@ -1241,7 +1243,7 @@ bool SaveState_ZipToDisk(
 		Error::SetStringFmt(error, TRANSLATE_FS("SaveState", "Failed to save state to '{}'."), filename);
 		return false;
 	}
-	if (replace)
+	if (replace && !backup_old_state)
 		FileSystem::DeleteFilePath(previous.c_str());
 	const std::string image = fmt::format("{}.png", filename);
 	if (preview.empty() || !FileSystem::WriteBinaryFile(image.c_str(), preview.data(), preview.size()))

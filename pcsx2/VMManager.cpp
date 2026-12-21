@@ -187,10 +187,10 @@ namespace VMManager
 	static void DoSaveState(const char* filename, s32 slot_for_message, bool zip_on_thread, bool backup_old_state, std::function<void(const std::string&)> error_callback);
 	static void ZipSaveState(std::unique_ptr<ArchiveEntryList> elist,
 		std::unique_ptr<SaveStateScreenshotData> screenshot, const char* filename,
-		s32 slot_for_message, std::function<void(const std::string&)> error_callback);
+		s32 slot_for_message, bool backup_old_state, std::function<void(const std::string&)> error_callback);
 	static void ZipSaveStateOnThread(std::unique_ptr<ArchiveEntryList> elist,
 		std::unique_ptr<SaveStateScreenshotData> screenshot, std::string filename,
-		s32 slot_for_message, std::function<void(const std::string&)> error_callback);
+		s32 slot_for_message, bool backup_old_state, std::function<void(const std::string&)> error_callback);
 
 	static void LoadSettings();
 	static void LoadCoreSettings(SettingsInterface& si);
@@ -2957,6 +2957,7 @@ void VMManager::DoSaveState(const char* filename, s32 slot_for_message, bool zip
 
 	std::unique_ptr<SaveStateScreenshotData> screenshot = SaveState_SaveScreenshot();
 
+#ifndef __SWITCH__
 	if (FileSystem::FileExists(filename) && backup_old_state)
 	{
 		const std::string backup_filename(fmt::format("{}.backup", filename));
@@ -2970,6 +2971,8 @@ void VMManager::DoSaveState(const char* filename, s32 slot_for_message, bool zip
 		}
 	}
 
+#endif
+
 	if (zip_on_thread)
 	{
 #ifdef __SWITCH__
@@ -2978,12 +2981,12 @@ void VMManager::DoSaveState(const char* filename, s32 slot_for_message, bool zip
 		// lock order here is important; the thread could exit before we resume here.
 		std::unique_lock lock(s_save_state_threads_mutex);
 		s_save_state_threads.emplace_back(&VMManager::ZipSaveStateOnThread, std::move(elist), std::move(screenshot),
-			std::string(filename), slot_for_message, std::move(error_callback));
+			std::string(filename), slot_for_message, backup_old_state, std::move(error_callback));
 	}
 	else
 	{
 		ZipSaveState(
-			std::move(elist), std::move(screenshot), filename, slot_for_message, std::move(error_callback));
+			std::move(elist), std::move(screenshot), filename, slot_for_message, backup_old_state, std::move(error_callback));
 	}
 
 	Host::OnSaveStateSaved(filename);
@@ -2993,12 +2996,12 @@ void VMManager::DoSaveState(const char* filename, s32 slot_for_message, bool zip
 
 void VMManager::ZipSaveState(std::unique_ptr<ArchiveEntryList> elist,
 	std::unique_ptr<SaveStateScreenshotData> screenshot, const char* filename,
-	s32 slot_for_message, std::function<void(const std::string&)> error_callback)
+	s32 slot_for_message, bool backup_old_state, std::function<void(const std::string&)> error_callback)
 {
 	Common::Timer timer;
 
 	Error error;
-	if (!SaveState_ZipToDisk(std::move(elist), std::move(screenshot), filename, &error))
+	if (!SaveState_ZipToDisk(std::move(elist), std::move(screenshot), filename, &error, backup_old_state))
 	{
 		error_callback(error.GetDescription());
 		return;
@@ -3032,10 +3035,10 @@ void VMManager::ZipSaveState(std::unique_ptr<ArchiveEntryList> elist,
 
 void VMManager::ZipSaveStateOnThread(std::unique_ptr<ArchiveEntryList> elist,
 	std::unique_ptr<SaveStateScreenshotData> screenshot, std::string filename,
-	s32 slot_for_message, std::function<void(const std::string&)> error_callback)
+	s32 slot_for_message, bool backup_old_state, std::function<void(const std::string&)> error_callback)
 {
 	ZipSaveState(
-		std::move(elist), std::move(screenshot), filename.c_str(), slot_for_message, std::move(error_callback));
+		std::move(elist), std::move(screenshot), filename.c_str(), slot_for_message, backup_old_state, std::move(error_callback));
 
 #ifndef __SWITCH__
 	// remove ourselves from the thread list. if we're joining, we might not be in there.
@@ -3077,7 +3080,12 @@ u32 VMManager::DeleteSaveStates(const char* game_serial, u32 game_crc, bool also
 	{
 		std::string filename(GetSaveStateFileName(game_serial, game_crc, i));
 		if (FileSystem::FileExists(filename.c_str()) && FileSystem::DeleteFilePath(filename.c_str()))
+		{
+#ifdef __SWITCH__
+			FileSystem::DeleteFilePath((filename + ".png").c_str());
+#endif
 			deleted++;
+		}
 
 		if (also_backups)
 		{
