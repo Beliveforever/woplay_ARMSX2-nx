@@ -48,6 +48,9 @@
 #include "Recording/InputRecording.h"
 #include "Recording/InputRecordingControls.h"
 #include "SIO/Memcard/MemoryCardFile.h"
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+#include "../woplay-sdk/tools/cores/native/nx_module.h"
+#endif
 #include "SIO/Multitap/MultitapProtocol.h"
 #include "SIO/Pad/Pad.h"
 #include "SIO/Pad/PadScript.h"
@@ -3001,6 +3004,10 @@ void VMManager::ZipSaveState(std::unique_ptr<ArchiveEntryList> elist,
 		return;
 	}
 
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+	if (slot_for_message > 0 && wo_nx_active())
+		wo_nx_state_saved(slot_for_message, filename);
+#endif
 	if (slot_for_message >= 0 && VMManager::HasValidVM())
 	{
 		Host::AddIconOSDMessage(fmt::format("SaveStateSlot{}", slot_for_message), ICON_FA_FLOPPY_DISK,

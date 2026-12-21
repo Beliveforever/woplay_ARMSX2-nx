@@ -950,7 +950,7 @@ std::unique_ptr<SaveStateScreenshotData> SaveState_SaveScreenshot()
 	return data;
 }
 
-static bool SaveState_CompressScreenshot(SaveStateScreenshotData* data, zip_t* zf)
+static bool SaveState_CompressScreenshot(SaveStateScreenshotData* data, zip_t* zf, std::vector<u8>* preview)
 {
 	zip_error_t ze = {};
 	zip_source_t* const zs = zip_source_buffer_create(nullptr, 0, 0, &ze);
@@ -982,8 +982,13 @@ static bool SaveState_CompressScreenshot(SaveStateScreenshotData* data, zip_t* z
 	if (setjmp(png_jmpbuf(png_ptr)))
 		return false;
 
-	png_set_write_fn(png_ptr, zs, [](png_structp png_ptr, png_bytep data_ptr, png_size_t size) {
-		zip_source_write(static_cast<zip_source_t*>(png_get_io_ptr(png_ptr)), data_ptr, size);
+	struct PngSink { zip_source_t* source; std::vector<u8>* preview; } sink{zs, preview};
+	png_set_write_fn(png_ptr, &sink, [](png_structp png_ptr, png_bytep data_ptr, png_size_t size) {
+		auto& target = *static_cast<PngSink*>(png_get_io_ptr(png_ptr));
+		if (zip_source_write(target.source, data_ptr, size) != static_cast<s64>(size))
+			png_error(png_ptr, "Failed to write screenshot");
+		if (target.preview)
+			target.preview->insert(target.preview->end(), data_ptr, data_ptr + size);
 	}, [](png_structp png_ptr) {});
 	png_set_compression_level(png_ptr, 5);
 	png_set_IHDR(png_ptr, info_ptr, data->width, data->height, 8, PNG_COLOR_TYPE_RGBA,
@@ -1099,7 +1104,7 @@ static bool SaveState_ReadScreenshot(zip_t* zf, u32* out_width, u32* out_height,
 // --------------------------------------------------------------------------------------
 //  CompressThread_VmState
 // --------------------------------------------------------------------------------------
-static bool SaveState_AddToZip(zip_t* zf, ArchiveEntryList* srclist, SaveStateScreenshotData* screenshot)
+static bool SaveState_AddToZip(zip_t* zf, ArchiveEntryList* srclist, SaveStateScreenshotData* screenshot, std::vector<u8>* preview = nullptr)
 {
 	u32 compression = ZIP_CM_DEFAULT;
 	u32 compression_level = 0;
@@ -1197,7 +1202,7 @@ static bool SaveState_AddToZip(zip_t* zf, ArchiveEntryList* srclist, SaveStateSc
 
 	if (screenshot)
 	{
-		if (!SaveState_CompressScreenshot(screenshot, zf))
+		if (!SaveState_CompressScreenshot(screenshot, zf, preview))
 			return false;
 	}
 
@@ -1210,8 +1215,8 @@ bool SaveState_ZipToDisk(
 {
 #ifdef __SWITCH__
 	// libzip writes in many small pieces, each a slow filesystem call on Horizon: zip in memory, write the file once.
-	std::vector<u8> data;
-	if (!SaveState_ZipToBuffer(std::move(srclist), std::move(screenshot), &data, error))
+	std::vector<u8> data, preview;
+	if (!SaveState_ZipToBuffer(std::move(srclist), std::move(screenshot), &data, error, &preview))
 		return false;
 	const std::string temp = fmt::format("{}.tmp", filename);
 	if (!FileSystem::WriteBinaryFile(temp.c_str(), data.data(), data.size()))
@@ -1220,13 +1225,27 @@ bool SaveState_ZipToDisk(
 		FileSystem::DeleteFilePath(temp.c_str());
 		return false;
 	}
-	// (Horizon does not rename over an existing file)
-	FileSystem::DeleteFilePath(filename);
-	if (!FileSystem::RenamePath(temp.c_str(), filename))
+	// Horizon cannot rename over a file. Keep the previous slot until the new one is in place.
+	const std::string previous = fmt::format("{}.previous", filename);
+	const bool replace = FileSystem::FileExists(filename);
+	if (replace && !FileSystem::RenamePath(filename, previous.c_str()))
 	{
+		FileSystem::DeleteFilePath(temp.c_str());
 		Error::SetStringFmt(error, TRANSLATE_FS("SaveState", "Failed to save state to '{}'."), filename);
 		return false;
 	}
+	if (!FileSystem::RenamePath(temp.c_str(), filename))
+	{
+		if (replace)
+			FileSystem::RenamePath(previous.c_str(), filename);
+		Error::SetStringFmt(error, TRANSLATE_FS("SaveState", "Failed to save state to '{}'."), filename);
+		return false;
+	}
+	if (replace)
+		FileSystem::DeleteFilePath(previous.c_str());
+	const std::string image = fmt::format("{}.png", filename);
+	if (preview.empty() || !FileSystem::WriteBinaryFile(image.c_str(), preview.data(), preview.size()))
+		FileSystem::DeleteFilePath(image.c_str());
 	return true;
 #else
 	zip_error_t ze = {};
@@ -1267,8 +1286,9 @@ bool SaveState_ZipToDisk(
 
 // libretro: write a state into an in-memory zip (retro_serialize buffer).
 bool SaveState_ZipToBuffer(std::unique_ptr<ArchiveEntryList> srclist,
-	std::unique_ptr<SaveStateScreenshotData> screenshot, std::vector<u8>* out_data, Error* error)
+	std::unique_ptr<SaveStateScreenshotData> screenshot, std::vector<u8>* out_data, Error* error, std::vector<u8>* preview)
 {
+	if (preview) preview->clear();
 	zip_error_t ze = {};
 	zip_source_t* zs = zip_source_buffer_create(nullptr, 0, 0, &ze);
 	zip_t* zf = nullptr;
@@ -1282,7 +1302,7 @@ bool SaveState_ZipToBuffer(std::unique_ptr<ArchiveEntryList> srclist,
 	// keep the source alive across zip_close so the bytes can be read back
 	zip_source_keep(zs);
 
-	if (!SaveState_AddToZip(zf, srclist.get(), screenshot.get()))
+	if (!SaveState_AddToZip(zf, srclist.get(), screenshot.get(), preview))
 	{
 		Error::SetString(error, "Failed to save state to memory zip.");
 		zip_discard(zf);

@@ -96,6 +96,7 @@
 #include "pcsx2/USB/usb-eyetoy/cam-libretro.h"
 #include "pcsx2/Host/AudioStream.h"
 #include "pcsx2/VMManager.h"
+#include "pcsx2/SIO/Sio.h"
 
 #include "svnrev.h"
 
@@ -2593,6 +2594,15 @@ RETRO_API size_t retro_serialize_size(void)
 	return VMManager::HasValidVM() ? kSerializeSize : 0;
 }
 
+#ifdef _WIN32
+static std::vector<u8> s_state_preview;
+extern "C" __declspec(dllexport) const u8* woplay_state_preview(size_t* size)
+{
+	*size = s_state_preview.size();
+	return s_state_preview.data();
+}
+#endif
+
 RETRO_API bool retro_serialize(void* data, size_t size)
 {
 	if (!VMManager::HasValidVM())
@@ -2611,7 +2621,7 @@ RETRO_API bool retro_serialize(void* data, size_t size)
 	std::vector<u8> buffer;
 	bool ok = false;
 	Host::RunOnCPUThread([&buffer, &ok]() {
-		if (!VMManager::HasValidVM())
+		if (!VMManager::HasValidVM() || MemcardBusy::IsBusy())
 			return;
 		Error error;
 		std::unique_ptr<ArchiveEntryList> elist = SaveState_DownloadState(&error);
@@ -2620,7 +2630,11 @@ RETRO_API bool retro_serialize(void* data, size_t size)
 			Console.ErrorFmt("retro_serialize: DownloadState failed: {}", error.GetDescription());
 			return;
 		}
-		ok = SaveState_ZipToBuffer(std::move(elist), SaveState_SaveScreenshot(), &buffer, &error);
+		std::vector<u8>* preview = nullptr;
+#ifdef _WIN32
+		preview = &s_state_preview;
+#endif
+		ok = SaveState_ZipToBuffer(std::move(elist), SaveState_SaveScreenshot(), &buffer, &error, preview);
 		if (!ok)
 			Console.ErrorFmt("retro_serialize: ZipToBuffer failed: {}", error.GetDescription());
 	}, true);
@@ -2670,7 +2684,7 @@ RETRO_API bool retro_unserialize(const void* data, size_t size)
 	bool ok = false;
 	const u8* zip_data = static_cast<const u8*>(data) + sizeof(u64);
 	Host::RunOnCPUThread([zip_data, zip_size, &ok]() {
-		if (!VMManager::HasValidVM())
+		if (!VMManager::HasValidVM() || MemcardBusy::IsBusy())
 			return;
 		Error error;
 		ok = SaveState_UnzipFromBuffer(zip_data, static_cast<size_t>(zip_size), &error);

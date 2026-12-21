@@ -1230,22 +1230,47 @@ void WoPlayPS2Action(int action, int slot)
 		return;
 	const bool hardcore = Achievements::IsHardcoreModeActive();
 	if (action == WoReset || action == WoRestart)
-		VMManager::RequestReset();
-	if (!hardcore && action == WoSave)
-		VMManager::SaveStateToSlot(slot, false, [](const std::string& e) { woplay_core_log(4, "state", e.c_str()); });
-	if (!hardcore && action == WoLoad)
 	{
-		Error error;
-		if (!VMManager::LoadStateFromSlot(slot, false, &error))
-			woplay_core_log(4, "state", error.GetDescription().c_str());
+		VMManager::RequestReset();
+		return;
 	}
-	unsigned mask = 0;
+	if (action == WoSave || action == WoLoad)
+	{
+		if (hardcore || slot < 1 || slot > VMManager::NUM_SAVE_STATE_SLOTS)
+			return;
+		VMManager::WaitForSaveStateFlush();
+		if (action == WoSave)
+		{
+			const bool async = std::string_view(wo_option("AsyncState", "0")) == "1";
+			VMManager::SaveStateToSlot(slot, async, [](const std::string& e) { woplay_core_log(4, "state", e.c_str()); });
+		}
+		else
+		{
+			Error error;
+			if (!VMManager::LoadStateFromSlot(slot, false, &error))
+				woplay_core_log(4, "state", error.GetDescription().c_str());
+		}
+		return;
+	}
+	if (action != WoNone && action != WoCheat)
+		return;
 	const auto serial = VMManager::GetDiscSerial();
-	const auto crc = VMManager::GetDiscCRC();
-	for (int i = 1; i <= VMManager::NUM_SAVE_STATE_SLOTS; ++i)
-		if (VMManager::HasSaveStateInSlot(serial.c_str(), crc, i))
-			mask |= 1u << (i - 1);
-	wo_nx_slots(hardcore ? 0 : VMManager::NUM_SAVE_STATE_SLOTS, mask);
+	if (action == WoNone)
+	{
+		const auto crc = VMManager::GetDiscCRC();
+		unsigned mask = 0;
+		const int count = hardcore ? 0 : VMManager::NUM_SAVE_STATE_SLOTS;
+		std::array<std::string, VMManager::NUM_SAVE_STATE_SLOTS> files;
+		std::array<const char*, VMManager::NUM_SAVE_STATE_SLOTS> paths{};
+		for (int i = 0; i < count; ++i)
+		{
+			files[i] = VMManager::GetSaveStateFileName(serial.c_str(), crc, i + 1);
+			paths[i] = files[i].c_str();
+			if (FileSystem::FileExists(paths[i]))
+				mask |= 1u << i;
+		}
+		wo_nx_state_paths(count, mask, paths.data());
+	}
 	u32 unnamed = 0;
 	auto patches = Patch::GetPatchInfo(serial, VMManager::GetCurrentCRC(), true, false, &unnamed);
 	std::vector<WoMenuItem> items;
