@@ -2013,7 +2013,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
 	VMBootParameters params;
 	if (game && game->path)
 	{
-		LibretroCore::s_content_path = game->path;
+		LibretroCore::s_content_path = Path::ToNativePath(game->path);
 		if (StringUtil::EndsWithNoCase(LibretroCore::s_content_path, ".m3u"))
 		{
 			const std::string first = LoadM3UPlaylist(LibretroCore::s_content_path);
