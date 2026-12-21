@@ -143,6 +143,12 @@ namespace VKLibretro
 		s_hw_render = static_cast<retro_hw_render_interface_vulkan*>(iface);
 	}
 
+	void LockQueue(bool lock)
+	{
+		if (s_hw_render)
+			(lock ? s_hw_render->lock_queue : s_hw_render->unlock_queue)(s_hw_render->handle);
+	}
+
 	void* GetHWRenderInterface()
 	{
 		return s_hw_render;

@@ -1064,6 +1064,9 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
 		nullptr, "video",
 		{{"0", nullptr}, {"1", nullptr}, {"2", nullptr}, {"3", nullptr}, {"4", nullptr},
 			{nullptr, nullptr}}, "2"},
+	{"armsx2_load_textures", "Load Texture Replacements", "Load Texture Replacements",
+		"Load replacement textures for this game.", nullptr, "video",
+		{{"disabled", nullptr}, {"enabled", nullptr}, {nullptr, nullptr}}, "disabled"},
 	{"armsx2_show_fps", "Show FPS", "Show FPS",
 		"Draws the internal framerate on screen.",
 		nullptr, "video",
@@ -1155,6 +1158,7 @@ static struct retro_variable kCoreVariables[] = {
 	{"armsx2_texture_filtering", "Texture filtering; Bilinear (PS2)|Nearest|Bilinear (Forced)|Bilinear (Forced excluding sprites)"},
 	{"armsx2_anisotropic_filtering", "Anisotropic filtering; 0|2|4|8|16"},
 	{"armsx2_sw_threads", "Software renderer threads; 2|0|1|3|4"},
+	{"armsx2_load_textures", "Load Texture Replacements; disabled|enabled"},
 	{"armsx2_show_fps", "Show FPS on screen; disabled|enabled"},
 	{"armsx2_ee_cycle_rate", "EE cycle rate; 100%|50%|60%|75%|130%|180%|300%"},
 	{"armsx2_ee_cycle_skip", "EE cycle skip; disabled|mild|moderate|maximum"},
@@ -1344,6 +1348,10 @@ static void ApplyCoreOptions(bool startup)
 		var = {"armsx2_widescreen_patches", nullptr};
 		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
 			s_base_settings->SetBoolValue("EmuCore", "EnableWideScreenPatches", !std::strcmp(var.value, "enabled"));
+
+		var = {"armsx2_load_textures", nullptr};
+		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+			s_base_settings->SetBoolValue("EmuCore/GS", "LoadTextureReplacements", !std::strcmp(var.value, "enabled"));
 
 		var = {"armsx2_show_fps", nullptr};
 		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)

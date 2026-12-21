@@ -173,6 +173,22 @@
                   "label": "开启"
                 }
               ]
+            },
+            {
+              "key": "LoadTextureReplacements",
+              "label": "加载高清纹理包",
+              "type": "enum",
+              "default": "0",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "关闭"
+                },
+                {
+                  "value": "1",
+                  "label": "开启"
+                }
+              ]
             }
           ]
         },
@@ -616,6 +632,82 @@
                   "label": "开启"
                 }
               ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "遮罩",
+      "pausePage": "display",
+      "displayTab": "遮罩",
+      "sections": [
+        {
+          "title": "遮罩",
+          "options": [
+            {
+              "key": "overlayEnabled",
+              "label": "启用遮罩",
+              "type": "bool",
+              "default": false,
+              "overlay_control": true
+            },
+            {
+              "key": "overlayPath",
+              "label": "遮罩 PNG 路径",
+              "type": "string",
+              "default": "",
+              "overlay_control": true
+            },
+            {
+              "key": "overlayLayer",
+              "label": "遮罩层级",
+              "type": "enum",
+              "default": "above",
+              "choices": [
+                {
+                  "value": "above",
+                  "label": "游戏画面上层"
+                },
+                {
+                  "value": "below",
+                  "label": "游戏画面下层"
+                }
+              ],
+              "overlay_control": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "着色器",
+      "pausePage": "display",
+      "displayTab": "着色器",
+      "sections": [
+        {
+          "title": "着色器",
+          "options": [
+            {
+              "key": "shaderEnabled",
+              "label": "启用 Slang 着色器",
+              "type": "bool",
+              "default": false,
+              "editor_only": true
+            },
+            {
+              "key": "shaderPreset",
+              "label": "Slang 预设路径",
+              "type": "string",
+              "default": "",
+              "editor_only": true
+            },
+            {
+              "key": "shaderParameters",
+              "label": "Slang 参数",
+              "type": "string",
+              "default": "{}",
+              "editor_only": true
             }
           ]
         }

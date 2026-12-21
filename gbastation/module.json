@@ -37,6 +37,13 @@
     "FrameGenerationMultiplier",
     "FrameGenerationTargetFps",
     "FrameGenerationFlowScale",
-    "FrameGenerationPerformance"
+    "FrameGenerationPerformance",
+    "LoadTextureReplacements",
+    "overlayEnabled",
+    "overlayPath",
+    "overlayLayer",
+    "shaderEnabled",
+    "shaderPreset",
+    "shaderParameters"
   ]
 }

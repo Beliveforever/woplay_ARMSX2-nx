@@ -56,6 +56,7 @@ namespace VKLibretro
 	// The retro_hw_render_interface_vulkan acquired after context_reset
 	// (stored as void* so this header stays free of libretro headers).
 	void SetHWRenderInterface(void* iface);
+	void LockQueue(bool lock);
 	void* GetHWRenderInterface();
 
 	// GS-thread -> retro_run frame handoff. The GS present path publishes the

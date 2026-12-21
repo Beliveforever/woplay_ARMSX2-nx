@@ -78,6 +78,38 @@ namespace
 #include "common/Threading.h"
 #include "common/Timer.h"
 
+#if (defined(__SWITCH__) && !defined(__SWITCH2__)) || (defined(_WIN32) && defined(ENABLE_LIBRETRO))
+#define WOPLAY_PS2_PRESENT
+#include "../../../../woplay-sdk/graphics/effects/ps2.h"
+#ifdef _WIN32
+#include "common/RedtapeWindows.h"
+#endif
+
+namespace
+{
+	// Only the WoPlay wrapper exports these hooks. Standalone libretro uses the stock presenter.
+	struct WoPlayPresenter
+	{
+#ifdef _WIN32
+		HMODULE host = GetModuleHandleW(L"armsx2_woplay.dll");
+		decltype(&wo_ps2_prepare) prepare = host ? reinterpret_cast<decltype(prepare)>(GetProcAddress(host, "wo_ps2_prepare")) : nullptr;
+		decltype(&wo_ps2_draw) draw = host ? reinterpret_cast<decltype(draw)>(GetProcAddress(host, "wo_ps2_draw")) : nullptr;
+		decltype(&wo_ps2_shutdown) shutdown = host ? reinterpret_cast<decltype(shutdown)>(GetProcAddress(host, "wo_ps2_shutdown")) : nullptr;
+#else
+		static constexpr auto prepare = wo_ps2_prepare;
+		static constexpr auto draw = wo_ps2_draw;
+		static constexpr auto shutdown = wo_ps2_shutdown;
+#endif
+		bool enabled = false;
+	};
+	WoPlayPresenter& WoPresenter()
+	{
+		static WoPlayPresenter presenter;
+		return presenter;
+	}
+}
+#endif
+
 #ifdef __SWITCH__
 #include "common/Horizon/Horizon.h"
 #endif
@@ -3499,6 +3531,11 @@ void GSDeviceVK::Destroy()
 		WaitForGPUIdle();
 	}
 
+#ifdef WOPLAY_PS2_PRESENT
+	if (WoPresenter().shutdown)
+		WoPresenter().shutdown();
+	WoPresenter().enabled = false;
+#endif
 #ifdef __ANDROID__
 	// The GPU is idle, so remote play's buffers can go at once, ahead of the allocator.
 	if (m_device != VK_NULL_HANDLE)
@@ -3786,6 +3823,24 @@ bool GSDeviceVK::RebuildSwapChainForFrameGeneration()
 
 GSDevice::PresentResult GSDeviceVK::DoBeginPresent(bool frame_skip)
 {
+#ifdef WOPLAY_PS2_PRESENT
+	const auto prepare_effects = [&](const VkRenderPassBeginInfo& rp) {
+		auto& presenter = WoPresenter();
+		presenter.enabled = false;
+		if (frame_skip || !m_current || !presenter.prepare)
+			return;
+#ifdef __SWITCH__
+		if (!wo_nx_active())
+			return;
+#endif
+		auto* source = static_cast<GSTextureVK*>(m_current);
+		const auto extent = rp.renderArea.extent;
+		presenter.enabled = presenter.prepare(m_physical_device, m_device, m_graphics_queue,
+			m_graphics_queue_family_index, GetCurrentCommandBuffer(), rp.renderPass, source->GetImage(),
+			source->GetView(), source->GetWidth(), source->GetHeight(), extent.width, extent.height, m_current_frame,
+			VKLibretro::Active ? VKLibretro::LockQueue : nullptr);
+	};
+#endif
 	EndRenderPass();
 	// The readback kick's spacing for the next frame is priced from the frames so far (see DoRenderHW). A present with
 	// no draws (an idle vsync) keeps it.
@@ -3854,6 +3909,9 @@ GSDevice::PresentResult GSDeviceVK::DoBeginPresent(bool frame_skip)
 							VK_ATTACHMENT_STORE_OP_STORE),
 						fb, {{0, 0}, {static_cast<u32>(bb->GetWidth()), static_cast<u32>(bb->GetHeight())}},
 						1u, &s_present_clear_color};
+#ifdef WOPLAY_PS2_PRESENT
+					prepare_effects(rp);
+#endif
 					vkCmdBeginRenderPass(cmdbuffer, &rp, VK_SUBPASS_CONTENTS_INLINE);
 
 					const VkViewport vp{0.0f, 0.0f, static_cast<float>(bb->GetWidth()),
@@ -3971,6 +4029,9 @@ GSDevice::PresentResult GSDeviceVK::DoBeginPresent(bool frame_skip)
 		fb,
 		{{0, 0}, {static_cast<u32>(swap_chain_texture->GetWidth()), static_cast<u32>(swap_chain_texture->GetHeight())}},
 		1u, &s_present_clear_color};
+#ifdef WOPLAY_PS2_PRESENT
+	prepare_effects(rp);
+#endif
 	vkCmdBeginRenderPass(GetCurrentCommandBuffer(), &rp, VK_SUBPASS_CONTENTS_INLINE);
 
 	const VkViewport vp{0.0f, 0.0f, static_cast<float>(swap_chain_texture->GetWidth()),
@@ -5573,6 +5634,14 @@ void GSDeviceVK::DoStretchRect(GSTexture* sTex, const GSVector4& sRect, const GS
 void GSDeviceVK::PresentRect(GSTexture* sTex, const GSVector4& sRect, GSTexture* dTex, const GSVector4& dRect,
 	PresentShader shader, float shaderTime, Filter filter)
 {
+#ifdef WOPLAY_PS2_PRESENT
+	if (!dTex && WoPresenter().enabled && sTex == m_current)
+	{
+		WoPresenter().draw(GetCurrentCommandBuffer(), &sRect.x, &dRect.x);
+		InvalidateCachedState();
+		return;
+	}
+#endif
 	DisplayConstantBuffer cb;
 	cb.SetSource(sRect, sTex->GetSize());
 	cb.SetTarget(dRect, dTex ? dTex->GetSize() : GetPresentationSize());

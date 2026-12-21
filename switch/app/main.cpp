@@ -239,6 +239,7 @@ namespace
 				si.SetStringValue("EmuCore/Speedhacks", key, wo_option(key, "0"));
 		}
 		si.SetFloatValue("EmuCore/GS", "upscale_multiplier", std::clamp(std::atoi(wo_option("Resolution", "1")), 1, 3));
+		si.SetBoolValue("EmuCore/GS", "LoadTextureReplacements", enabled("LoadTextureReplacements"));
 		si.SetBoolValue("EmuCore/GS", "OsdShowFPS", enabled("ShowFPS"));
 		si.SetStringValue("EmuCore/GS", "AspectRatio", wo_option("AspectRatio", "Auto 4:3/3:2"));
 		si.SetBoolValue("EmuCore", "EnableWideScreenPatches", enabled("Widescreen"));
