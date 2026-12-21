@@ -1173,28 +1173,28 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 	const int fb_sprite_blits = g_perfmon.GetDisplayFramebufferSpriteBlits();
 	const bool fb_sprite_frame = (fb_sprite_blits > 0);
 
+	bool is_unique_frame;
+	switch (PerformanceMetrics::GetInternalFPSMethod())
+	{
+	case PerformanceMetrics::InternalFPSMethod::GSPrivilegedRegister:
+		is_unique_frame = registers_written;
+		break;
+	case PerformanceMetrics::InternalFPSMethod::DISPFBBlit:
+		is_unique_frame = fb_sprite_frame;
+		break;
+	default:
+		is_unique_frame = true;
+		break;
+	}
+
 	bool skip_frame = false;
 #ifdef ARMSX2_NX
-	// LSFG 2x interpolates between unique frames: a 30 FPS game's repeated presents would read as 60 FPS.
+	// LSFG interpolates between unique frames: a 30 FPS game's repeated presents would read as 60 FPS.
 	if (GSConfig.SkipDuplicateFrames || SwitchLSFG_IsEnabled())
 #else
 	if (GSConfig.SkipDuplicateFrames)
 #endif
 	{
-		bool is_unique_frame;
-		switch (PerformanceMetrics::GetInternalFPSMethod())
-		{
-		case PerformanceMetrics::InternalFPSMethod::GSPrivilegedRegister:
-			is_unique_frame = registers_written;
-			break;
-		case PerformanceMetrics::InternalFPSMethod::DISPFBBlit:
-			is_unique_frame = fb_sprite_frame;
-			break;
-		default:
-			is_unique_frame = true;
-			break;
-		}
-
 		if (!is_unique_frame && m_skipped_duplicate_frames < MAX_SKIPPED_DUPLICATE_FRAMES)
 		{
 			m_skipped_duplicate_frames++;
@@ -1361,6 +1361,8 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 		GSVector4 src_uv, draw_rect;
 		GSTexture* current = g_gs_device->GetCurrent();
 		bool metalfx_ran = false;
+		bool mako_smaa_ran = false;
+		bool mako_scaled = false;
 		if (current && !blank_frame)
 		{
 #ifdef ENABLE_VULKAN
@@ -1426,7 +1428,25 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 			// compute pass before the present render pass opens, and inside CAS's `if` rather
 			// than beside it, because SGSR sharpens as part of upscaling and letting CAS run
 			// afterwards would sharpen twice.
-			if (GSConfig.Upscaler == GSUpscaler::SGSR || GSConfig.Upscaler == GSUpscaler::SGSREdge)
+#ifdef ARMSX2_NX
+			{
+				const SwitchMakoPostConfig mako_post = SwitchLSFG_GetMakoPostConfig();
+				if (mako_post.smaa_enabled)
+					mako_smaa_ran = g_gs_device->MakoSMAA(current, src_rect, src_uv);
+				if (mako_post.scaler_enabled)
+				{
+					const int draw_w = static_cast<int>(std::ceil(draw_rect.z - draw_rect.x));
+					const int draw_h = static_cast<int>(std::ceil(draw_rect.w - draw_rect.y));
+					if (current->GetWidth() < draw_w || current->GetHeight() < draw_h)
+					{
+						mako_scaled = g_gs_device->MakoScaleUpscale(current, src_rect, src_uv, draw_rect,
+							static_cast<float>(mako_post.scaler_sharpness) * 0.01f);
+					}
+				}
+			}
+#endif
+
+			if (!mako_scaled && (GSConfig.Upscaler == GSUpscaler::SGSR || GSConfig.Upscaler == GSUpscaler::SGSREdge))
 			{
 				static bool sgsr_log_once = false;
 				if (g_gs_device->Features().sgsr)
@@ -1446,7 +1466,7 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 				}
 			}
 
-			if (GSConfig.Upscaler == GSUpscaler::FSR1)
+			if (!mako_scaled && GSConfig.Upscaler == GSUpscaler::FSR1)
 			{
 				static bool fsr1_log_once = false;
 				if (g_gs_device->Features().fsr1)
@@ -1464,7 +1484,7 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 					fsr1_log_once = true;
 				}
 			}
-			else if (GSConfig.CASMode != GSCASMode::Disabled)
+			else if (!mako_scaled && GSConfig.CASMode != GSCASMode::Disabled)
 			{
 				static bool cas_log_once = false;
 				if (g_gs_device->Features().cas_sharpening)
@@ -1496,6 +1516,17 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 
 		if (BeginPresentFrame(false))
 		{
+#ifdef __SWITCH__
+			const bool salty_report = (current && !blank_frame && is_unique_frame);
+			const u32 salty_w = salty_report ? static_cast<u32>(current->GetWidth()) : 0u;
+			const u32 salty_h = salty_report ? static_cast<u32>(current->GetHeight()) : 0u;
+			const RenderAPI salty_api = g_gs_device->GetRenderAPI();
+			const u8 salty_api_id =
+				(salty_api == RenderAPI::DK3D) ? 1 : (salty_api == RenderAPI::OpenGL) ? 2 : (salty_api == RenderAPI::Vulkan) ? 3 : 0;
+#ifdef ARMSX2_NX
+			SwitchLSFG_TakeLastGeneratedCount();
+#endif
+#endif
 			if (current && !blank_frame)
 			{
 				const u64 current_time = Common::Timer::GetCurrentValue();
@@ -1511,19 +1542,26 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 				// to be only that blit: the upscalers and CAS above draw it themselves, a TV shader
 				// filters it, rotation turns it.
 				g_gs_device->NotePresentGeometry(src_rect, draw_rect, GSConfig.LinearPresent != GSPostBilinearMode::Off,
-					GSConfig.Upscaler == GSUpscaler::Off && GSConfig.CASMode == GSCASMode::Disabled &&
+					!mako_smaa_ran && !mako_scaled && GSConfig.Upscaler == GSUpscaler::Off &&
+						GSConfig.CASMode == GSCASMode::Disabled &&
 						s_tv_shader_indices[GSConfig.TVShader] == PresentShader::COPY && !s_sbs_vr &&
 						GSConfig.LinearPresent != GSPostBilinearMode::BilinearSharp &&
 						g_gs_device->GetPresentRotation() == DisplayRotation::Rot0 && !g_gs_device->UsesLowerLeftOrigin());
-#ifdef __SWITCH__
-				// SaltyNX's FPS overlay: the frame, at its internal resolution.
-				const RenderAPI api = g_gs_device->GetRenderAPI();
-				Horizon::SaltyNX::Frame(current->GetWidth(), current->GetHeight(),
-					(api == RenderAPI::DK3D) ? 1 : (api == RenderAPI::OpenGL) ? 2 : (api == RenderAPI::Vulkan) ? 3 : 0);
-#endif
 			}
 
 			EndPresentFrame();
+
+#ifdef __SWITCH__
+			// SaltyNX's FPS overlay: report true unique game FPS when LSFG is off, and
+			// real + generated presented frames when LSFG is actively synthesizing output.
+#ifdef ARMSX2_NX
+			const u32 lsfg_generated = SwitchLSFG_TakeLastGeneratedCount();
+#else
+			const u32 lsfg_generated = 0u;
+#endif
+			if (salty_report)
+				Horizon::SaltyNX::Frame(salty_w, salty_h, salty_api_id, 1u + lsfg_generated);
+#endif
 
 			const float gpu_time = g_gs_device->GetAndResetAccumulatedGPUTime();
 			GPUPipelineStatistics gpu_stats = g_gs_device->GetAndResetAccumulatedGPUPipelineStatistics();
@@ -1798,19 +1836,40 @@ void GSRenderer::StopGSDump()
 
 void GSRenderer::PresentCurrentFrame()
 {
+	GSTexture* current = g_gs_device->GetCurrent();
+	GSVector4i src_rect;
+	GSVector4 src_uv, draw_rect;
+	if (current)
+	{
+		src_rect = CalculateDrawSrcRect(current, m_real_size);
+		src_uv = GSVector4(src_rect) / GSVector4(current->GetSize()).xyxy();
+		const GSVector2i pres_size = g_gs_device->GetPresentationSize();
+		draw_rect = CalculateDrawDstRect(pres_size.x, pres_size.y,
+			src_rect, current->GetSize(), s_display_alignment, g_gs_device->UsesLowerLeftOrigin(),
+			GetVideoMode() == GSVideoMode::SDTV_480P);
+		s_last_draw_rect = draw_rect;
+
+#ifdef ARMSX2_NX
+		const SwitchMakoPostConfig mako_post = SwitchLSFG_GetMakoPostConfig();
+		if (mako_post.smaa_enabled)
+			g_gs_device->MakoSMAA(current, src_rect, src_uv);
+		if (mako_post.scaler_enabled)
+		{
+			const int draw_w = static_cast<int>(std::ceil(draw_rect.z - draw_rect.x));
+			const int draw_h = static_cast<int>(std::ceil(draw_rect.w - draw_rect.y));
+			if (current->GetWidth() < draw_w || current->GetHeight() < draw_h)
+			{
+				g_gs_device->MakoScaleUpscale(current, src_rect, src_uv, draw_rect,
+					static_cast<float>(mako_post.scaler_sharpness) * 0.01f);
+			}
+		}
+#endif
+	}
+
 	if (BeginPresentFrame(false))
 	{
-		GSTexture* current = g_gs_device->GetCurrent();
 		if (current)
 		{
-			const GSVector4i src_rect(CalculateDrawSrcRect(current, m_real_size));
-			const GSVector4 src_uv(GSVector4(src_rect) / GSVector4(current->GetSize()).xyxy());
-			const GSVector2i pres_size = g_gs_device->GetPresentationSize();
-			const GSVector4 draw_rect(CalculateDrawDstRect(pres_size.x, pres_size.y,
-				src_rect, current->GetSize(), s_display_alignment, g_gs_device->UsesLowerLeftOrigin(),
-				GetVideoMode() == GSVideoMode::SDTV_480P));
-			s_last_draw_rect = draw_rect;
-
 			const u64 current_time = Common::Timer::GetCurrentValue();
 			const float shader_time = static_cast<float>(Common::Timer::ConvertValueToSeconds(current_time - m_shader_time_start));
 

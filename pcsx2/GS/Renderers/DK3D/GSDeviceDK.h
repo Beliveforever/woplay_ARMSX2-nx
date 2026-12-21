@@ -19,7 +19,7 @@
 #include "common/Threading.h"
 #include "switch/lsfg/SwitchLSFG.h"
 #include "switch/lsfg/deko3d/LSFGFrameGenerator.h"
-#include "switch/lsfg/deko3d/LSFGFramePacer.h"
+#include "switch/lsfg/SwitchLSFGScheduler.h"
 #include "switch/lsfg/deko3d/LSFGShaders.h"
 
 #include <atomic>
@@ -120,6 +120,9 @@ protected:
 	void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) override;
 	bool DoCAS(GSTexture* sTex, GSTexture* dTex, bool sharpen_only,
 		const std::array<u32, NUM_CAS_CONSTANTS>& constants) override;
+	bool DoMakoScale(GSTexture* sTex, GSTexture* dTex, const GSVector4i& src_rect, float sharpness) override;
+	bool DoMakoSMAA(GSTexture* sTex, GSTexture* edgesTex, GSTexture* weightsTex,
+		GSTexture* areaTex, GSTexture* searchTex, GSTexture* dTex) override;
 
 #ifdef __SWITCH__
 private:
@@ -362,6 +365,14 @@ private:
 	DkShader m_cas_csh{};
 	bool m_cas_shader_ok = false;
 
+	// Open MAKO Scaler (GPL-3.0-or-later) & SMAA 1x (MIT) compute shaders
+	DkShader m_mako_scale_csh{};
+	bool m_mako_scale_shader_ok = false;
+	DkShader m_mako_smaa_edges_csh{};
+	DkShader m_mako_smaa_weights_csh{};
+	DkShader m_mako_smaa_blend_csh{};
+	bool m_mako_smaa_shaders_ok = false;
+
 	DkMemBlock m_descriptor_memblock = nullptr;
 	DkMemBlock m_sampler_memblock = nullptr;
 	DkGpuAddr m_image_descriptor_set = 0;
@@ -430,8 +441,8 @@ private:
 	u32 m_guest_height = 0;
 #endif
 #ifdef ARMSX2_NX
-	// LSFG 2x (switch/lsfg): with a generator, the frame is composed into m_lsfg_display, then the generated frame and
-	// the real one are blitted to the swapchain and presented (PPSSPP-nx's DekoContext does the same).
+	// LSFG 2x (switch/lsfg): with a generator, the frame is composed straight into the generator's current
+	// history image, then the generated frame and that real history image are blitted to the swapchain.
 	static constexpr u32 LSFG_SCRATCH_PER_WARP = 32 * 1024;
 	void UpdateFrameGeneration();
 	void UpdateFrameGenerationDisplay();
@@ -441,22 +452,42 @@ private:
 	void StopFrameGenerationPreparation();
 
 	std::unique_ptr<Deko3DLSFG::FrameGenerator> m_lsfg_generator;
-	Deko3DLSFG::FramePacer m_lsfg_pacer;
+	SwitchLSFGScheduler m_lsfg_scheduler;
 	Deko3DLSFG::Config m_lsfg_config;
 	SwitchLSFGState m_lsfg_state;
-	DkImage m_lsfg_display{};
-	DkMemBlock m_lsfg_display_memblock = nullptr;
+	const DkImage* m_lsfg_input = nullptr;
 	bool m_lsfg_display_used = false;
 	bool m_lsfg_failed = false;
 	bool m_lsfg_high_refresh = false;
+	struct PreparedShaderCacheEntry
+	{
+		std::string directory;
+		bool used_fp16 = false;
+	};
+	PreparedShaderCacheEntry m_lsfg_shader_cache[4]; // indexed by (performance ? 1 : 0) | (fp16 ? 2 : 0)
 	std::string m_lsfg_shader_directory;
+	bool m_lsfg_prepared_fp16 = false;
 	// The shaders are made on the console from Lossless.dll, once per DLL and setting, on a thread of their own.
 	Threading::Thread m_lsfg_preparation_thread;
 	std::atomic_bool m_lsfg_preparation_cancel{false};
 	std::atomic_bool m_lsfg_preparation_done{false};
 	bool m_lsfg_preparing = false;
 	bool m_lsfg_preparation_performance = true;
+	bool m_lsfg_preparation_fp16 = false;
 	Deko3DLSFG::PreparedShaders m_lsfg_prepared;
+	// Lightweight telemetry window (flushed to emulog.txt every 2s while active).
+	u64 m_lsfg_log_window_ns = 0;
+	u64 m_lsfg_last_reset_log_ns = 0;
+	u32 m_lsfg_log_real = 0;
+	u32 m_lsfg_log_gen = 0;
+	u32 m_lsfg_log_counts[4] = {};
+	u32 m_lsfg_log_resets = 0;
+	u32 m_lsfg_log_hirate = 0;
+	u32 m_lsfg_log_dup = 0;
+	float m_lsfg_log_min_dt_ms = 9999.0f;
+	float m_lsfg_log_max_dt_ms = 0.0f;
+	double m_lsfg_log_present_ms_sum = 0.0;
+	double m_lsfg_log_present_ms_max = 0.0;
 #endif
 #endif
 };

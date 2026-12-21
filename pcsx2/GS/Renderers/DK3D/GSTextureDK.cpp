@@ -116,6 +116,14 @@ std::unique_ptr<GSTextureDK> GSTextureDK::Create(DkDevice device, GSDeviceDK* de
 	// Build the sampler-side descriptor up front
 	DkImageView view;
 	dkImageViewDefaults(&view, &tex->m_image);
+	if (format == Format::UNorm8)
+	{
+		// Indexed textures store the palette index in R8. TFX reads it from alpha.
+		view.swizzle[0] = DkImageSwizzle_Zero;
+		view.swizzle[1] = DkImageSwizzle_Zero;
+		view.swizzle[2] = DkImageSwizzle_Zero;
+		view.swizzle[3] = DkImageSwizzle_Red;
+	}
 	dkImageDescriptorInitialize(&tex->m_descriptor, &view, false, false);
 	return tex;
 }

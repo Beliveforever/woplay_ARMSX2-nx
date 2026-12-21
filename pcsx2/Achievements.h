@@ -11,6 +11,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -116,6 +117,18 @@ namespace Achievements
 	/// as a game asks as it loads: asked by game id, the server leaves the bonus sets out. The request
 	/// only reads; no session starts. Empty when signed out or on any failure. Blocks on the network.
 	std::string GetGameSetsJSONForHash(const std::string& hash);
+
+	/// The signed-in player's progress on every PS2 game they have played, by game id, and RA's
+	/// disc hash to game id table, so a frontend can show progress for games that are not running.
+	/// Both use the saved login and block on the network. False when signed out or on any failure.
+	struct UserProgress
+	{
+		u32 total;
+		u32 unlocked;
+		u32 unlocked_hardcore;
+	};
+	bool FetchHashLibrary(std::unordered_map<std::string, u32>* game_ids);
+	bool FetchAllUserProgress(std::unordered_map<u32, UserProgress>* progress);
 
 	/// Returns true if the current game has any achievements or leaderboards.
 	bool HasAchievementsOrLeaderboards();
@@ -242,6 +255,8 @@ namespace Achievements
 		u32 category = 0;
 		u32 bucket = 0;
 		u32 unlocked = 0;
+		u32 subset_id = 0;
+		u32 type = 0;
 		float measured_percent = 0.0f;
 		float rarity = 0.0f;
 		float rarity_hardcore = 0.0f;
@@ -250,26 +265,73 @@ namespace Achievements
 	bool GetCurrentUserStats(UserStats* stats);
 	bool GetCurrentGameStats(GameStats* stats);
 	bool GetCurrentAchievementList(std::vector<AchievementInfo>* achievements);
-#ifdef ARMSX2_NX
+
+	/// The main set first, then each bonus set; counts cover core achievements only.
+	struct SubsetInfo
+	{
+		std::string title;
+		u32 id = 0;
+		u32 unlocked_achievements = 0;
+		u32 total_achievements = 0;
+		u32 unlocked_points = 0;
+		u32 total_points = 0;
+	};
+
+	bool GetCurrentSubsets(std::vector<SubsetInfo>* subsets);
+
+	struct OverlayIndicator
+	{
+		u32 id = 0;
+		std::string title;
+		std::string text;
+		std::string badge_path;
+	};
+
+	/// Live challenge icons, the progress popup and leaderboard trackers, filtered by the overlay settings.
+	struct OverlayIndicators
+	{
+		std::vector<OverlayIndicator> challenges;
+		std::vector<OverlayIndicator> progress;
+		std::vector<OverlayIndicator> trackers;
+	};
+
+	bool GetOverlayIndicators(OverlayIndicators* indicators);
+
 	struct LeaderboardInfo
 	{
-		u32 id;
 		std::string title;
 		std::string description;
+		u32 id = 0;
+		u32 subset_id = 0;
+		bool lower_is_better = false;
 	};
 
 	struct LeaderboardEntry
 	{
-		u32 rank;
 		std::string user;
 		std::string score;
+		u32 rank = 0;
+		s64 submitted = 0;
+		bool is_self = false;
 	};
 
+	bool GetCurrentLeaderboards(std::vector<LeaderboardInfo>* leaderboards);
+
+#ifdef ARMSX2_NX
+	// The Switch quick menu runs on the CPU thread and needs cancellable, asynchronous requests.
 	using LeaderboardCallback = std::function<void(std::vector<LeaderboardEntry>, std::string)>;
-	std::vector<LeaderboardInfo> GetCurrentLeaderboards();
 	void FetchLeaderboardEntries(u32 id, bool around_user, LeaderboardCallback callback);
 	void CancelLeaderboardEntries();
 #endif
+
+	/// Downloads `count` entries starting at rank `first`, or around the player when `first` is 0.
+	/// Blocks the calling thread until the server answers; never call it from the CPU thread.
+	bool FetchLeaderboardEntries(u32 leaderboard_id, u32 first, u32 count, std::vector<LeaderboardEntry>* entries,
+		u32* total_entries, Error* error);
+
+	/// Keeps sending unlocks and scores still in flight or waiting to retry, for up to `timeout_seconds`.
+	/// Returns true once nothing is left. Blocks; never call it from the CPU thread.
+	bool FlushPendingRequests(float timeout_seconds);
 } // namespace Achievements
 
 /// Functions implemented in the frontend.
@@ -304,4 +366,9 @@ namespace Host
 	/// returning.
 	void OnAchievementNotification(const char* key, float duration, const char* title,
 		const char* message, const char* badge_path);
+
+	/// Called after a challenge, progress or tracker indicator changes, only when
+	/// HasNativeAchievementNotifications() returns true. Runs on the CPU thread with the
+	/// achievements lock held, so read the indicators later with GetOverlayIndicators().
+	void OnAchievementIndicatorsChanged();
 } // namespace Host

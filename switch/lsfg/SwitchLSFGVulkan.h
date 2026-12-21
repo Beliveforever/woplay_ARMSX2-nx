@@ -14,7 +14,7 @@ bool SwitchLSFG_WantsTimelineSemaphores();
 bool SwitchLSFG_PrepareDeviceFeatures(VkPhysicalDevice physical_device, bool timeline_extension,
 	VkPhysicalDeviceTimelineSemaphoreFeatures& feature);
 void SwitchLSFG_SetDevice(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device, VkQueue queue,
-	uint32_t queue_family, PFN_vkGetInstanceProcAddr get_instance_proc_addr);
+	uint32_t queue_family, PFN_vkGetInstanceProcAddr get_instance_proc_addr, bool fp16_enabled = false);
 void SwitchLSFG_ResetDevice();
 
 // Before vkCreateSwapchainKHR: true when the swapchain can carry generated frames.

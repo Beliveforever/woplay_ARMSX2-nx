@@ -282,6 +282,8 @@ namespace
 			}
 		}
 		VMManager::ApplySettings();
+		if (path.starts_with("Switch/"))
+			SwitchLSFG_ReloadRuntimeSettings();
 	}
 
 	double ParseNumber(const std::string& value, double fallback)
@@ -696,7 +698,9 @@ namespace
 	void OpenLeaderboards()
 	{
 		Rows rows;
-		for (const auto& board : Achievements::GetCurrentLeaderboards())
+		std::vector<Achievements::LeaderboardInfo> boards;
+		Achievements::GetCurrentLeaderboards(&boards);
+		for (const auto& board : boards)
 		{
 			Row row = Link(board.title, [board]() { OpenLeaderboard(board, false); });
 			row.detail = board.description;
@@ -952,44 +956,127 @@ namespace
 		};
 	}
 
-	// LSFG 2x for the session: the launcher prepares it, and every game starts with it off.
-	Row FrameGenerationRow()
+	// Session toggle for LSFG inside the dedicated Frame generation quick-menu page.
+	Row FrameGenerationToggleRow()
 	{
 		if (GSGetCurrentRenderAPI() != RenderAPI::DK3D && GSGetCurrentRenderAPI() != RenderAPI::Vulkan)
 		{
 #ifdef __SWITCH2__
-			Row row{.label = "Frame generation", .value = "Vulkan and Drako3D only", .disabled = true};
-			row.detail = "LSFG 2x runs on the Vulkan and Drako3D renderers.";
+			Row row{.label = "LSFG frame generation", .value = "Vulkan and Drako3D only", .disabled = true};
+			row.detail = "LSFG runs on the Vulkan and Drako3D renderers.";
 #else
-			Row row{.label = "Frame generation", .value = "Vulkan and Deko3D only", .disabled = true};
-			row.detail = "LSFG 2x runs on the Vulkan and Deko3D renderers.";
+			Row row{.label = "LSFG frame generation", .value = "Vulkan and Deko3D only", .disabled = true};
+			row.detail = "LSFG runs on the Vulkan and Deko3D renderers.";
 #endif
 			return row;
 		}
 		if (!SwitchLSFG_IsPrepared())
 		{
-			Row row{.label = "Frame generation", .value = "Off in the launcher", .disabled = true};
-			row.detail = "Turn on LSFG 2x in the launcher's Frame generation settings (with Lossless.dll).";
+			Row row{.label = "LSFG frame generation", .value = "Off in the launcher", .disabled = true};
+			row.detail = "Turn on LSFG in the launcher's Frame generation settings (with Lossless.dll). MAKO Scaler and SMAA below still work without it.";
 			return row;
 		}
-		Row row = ToggleRow("Frame generation", SwitchLSFG_IsEnabled(), [](bool on) {
+		Row row = ToggleRow("LSFG frame generation", SwitchLSFG_IsEnabled(), [](bool on) {
 			if (SwitchLSFG_RequestEnabled(on, PerformanceMetrics::GetInternalFPS()))
 				return;
 #ifdef __SWITCH2__
 			s_notice = SwitchLSFG_IsAvailable() ?
-				"Frame generation doubles 30 FPS games, and 50/60 FPS games at 120 Hz (handheld, or docked with 120 Hz Docked Mode)." :
+				"Frame generation supports 25/30 FPS games (and 50/60 FPS games at 120 Hz handheld or 120 Hz Docked Mode)." :
 				"Frame generation is unavailable on this renderer or display: see logs/emulog.txt.";
 #else
 			s_notice = SwitchLSFG_IsAvailable() ?
-				"Frame generation doubles 30 FPS games to 60 FPS." :
+				"Frame generation supports 25/30 FPS games (and Adaptive pacing up to 60 Hz)." :
 				"Frame generation is unavailable on this renderer or display: see logs/emulog.txt.";
 #endif
 		});
 		if (SwitchLSFG_IsPreparing())
 			row.detail = "Preparing the shaders from Lossless.dll (the first time only).";
 		else if (SwitchLSFG_IsHighRatePassthrough())
-			row.detail = "Native rate: the game runs at the display's rate on its own.";
+			row.detail = "Native rate: the game already meets the target display rate.";
+		else
+		{
+			const SwitchLSFGMode mode = SwitchLSFG_GetMode();
+			if (mode == SwitchLSFGMode::Fixed)
+				row.detail = fmt::format("Mode: Fixed {}x.", SwitchLSFG_GetMultiplier());
+			else if (const uint32_t target = SwitchLSFG_GetTargetFps(); target > 0u)
+				row.detail = fmt::format("Mode: Adaptive ({} FPS target).", target);
+			else
+				row.detail = "Mode: Adaptive (auto display refresh).";
+		}
 		return row;
+	}
+
+	std::string FrameGenerationSummary()
+	{
+		const bool supported_api =
+			GSGetCurrentRenderAPI() == RenderAPI::DK3D || GSGetCurrentRenderAPI() == RenderAPI::Vulkan;
+		if (!supported_api)
+			return "Unavailable";
+		if (SwitchLSFG_IsEnabled())
+		{
+			if (SwitchLSFG_IsPreparing())
+				return "Preparing";
+			if (SwitchLSFG_IsHighRatePassthrough())
+				return "Native";
+			if (SwitchLSFG_GetMode() == SwitchLSFGMode::Fixed)
+				return fmt::format("Fixed {}x", SwitchLSFG_GetMultiplier());
+			const uint32_t target = SwitchLSFG_GetTargetFps();
+			return target > 0u ? fmt::format("Adaptive {}", target) : "Adaptive";
+		}
+		const SwitchMakoPostConfig mako = SwitchLSFG_GetMakoPostConfig();
+		if (mako.scaler_enabled && mako.smaa_enabled)
+			return "Scaler + SMAA";
+		if (mako.scaler_enabled)
+			return "MAKO Scaler";
+		if (mako.smaa_enabled)
+			return "MAKO SMAA";
+		return "Off";
+	}
+
+	Rows FrameGenerationMenuRows()
+	{
+		Rows rows;
+		const bool supported_api =
+			GSGetCurrentRenderAPI() == RenderAPI::DK3D || GSGetCurrentRenderAPI() == RenderAPI::Vulkan;
+		const bool lsfg_prepared = supported_api && SwitchLSFG_IsPrepared();
+
+		rows.push_back(FrameGenerationToggleRow());
+
+		const SwitchLSFGMode current_mode = SwitchLSFG_GetMode();
+		const SwitchMakoPostConfig mako = SwitchLSFG_GetMakoPostConfig();
+		const Screen& settings = g_screens[SCR_FRAMEGEN];
+		for (int i = 0; i < settings.n; ++i)
+		{
+			const Opt& option = settings.opts[i];
+			if (!option.live || !option.key || !MatchesBackend(option))
+				continue;
+
+			const std::string_view key(option.key);
+			const bool is_lsfg_opt = option.gateKey && std::string_view(option.gateKey) == FRAMEGEN_KEY;
+			if (is_lsfg_opt && !lsfg_prepared)
+				continue;
+			// Hide Multiplier in Adaptive mode, and hide Adaptive target FPS in Fixed mode.
+			if (key == FRAMEGEN_MULTIPLIER_KEY && current_mode == SwitchLSFGMode::Adaptive)
+				continue;
+			if (key == FRAMEGEN_TARGET_FPS_KEY && current_mode == SwitchLSFGMode::Fixed)
+				continue;
+			if (key == MAKO_SHARPNESS_KEY && !mako.scaler_enabled)
+				continue;
+
+			Row row = OptionRow(option);
+			if (!is_lsfg_opt && !supported_api)
+			{
+				// MAKO Scaler / SMAA require Deko3D, Drako3D, or Vulkan.
+				row.disabled = true;
+			}
+			rows.push_back(std::move(row));
+		}
+		return rows;
+	}
+
+	void OpenFrameGeneration()
+	{
+		PushPage("Frame generation", FrameGenerationMenuRows);
 	}
 
 	Rows TabRows(int tab)
@@ -1003,7 +1090,7 @@ namespace
 #ifdef __SWITCH2__
 				rows.push_back(ToggleRow("CPU Boost", Host::IsSwitchCpuBoostEnabled(), Host::SetSwitchCpuBoostEnabled));
 #endif
-				rows.push_back(FrameGenerationRow());
+				rows.push_back(Link("Frame generation", OpenFrameGeneration, FrameGenerationSummary()));
 				for (int screen : {SCR_CPU, SCR_FRAMERATE, SCR_GAMEFIXES})
 					rows.push_back(ScreenLink(screen));
 				break;
@@ -1016,9 +1103,6 @@ namespace
 				return SettingsRows(SCR_AUDIO);
 			case TAB_INPUT:
 			{
-				const Opt& type = *FindOption(PAD2_TYPE_KEY);
-				const std::string pad2 = ReadOption(type);
-				const auto connected = std::find_if(type.ch, type.ch + type.nch, [&](const Choice& choice) { return pad2 == choice.val; });
 #ifdef __SWITCH2__
 				// GameShare: which controller the other console plays, this console's taking the other one
 				if (nx2GameShareActive())
@@ -1030,8 +1114,31 @@ namespace
 					rows.push_back(std::move(row));
 				}
 #endif
+				// Use the session settings layer, like the other live input settings.
+				for (const char* key : {MULTITAP_PORT1_KEY, MULTITAP_PORT2_KEY})
+				{
+					Row row = OptionRow(*FindOption(key));
+					row.disabled = ArcadeInput::IsActive() || MemcardBusy::IsBusy();
+					row.detail = "For this session. Some games may need a restart to detect a changed multitap. "
+						"Do not change during memory card access.";
+					rows.push_back(std::move(row));
+				}
 				rows.push_back(ScreenLink(SCR_PAD1, "DualShock 2"));
-				rows.push_back(ScreenLink(SCR_PAD2, connected != type.ch + type.nch ? connected->label : pad2));
+				for (const int screen : {SCR_PAD2, SCR_PAD3, SCR_PAD4, SCR_PAD5, SCR_PAD6, SCR_PAD7, SCR_PAD8})
+				{
+					if (const char* key = MultitapKeyForControllerScreen(screen))
+					{
+						if (ReadOption(*FindOption(key)) != "true")
+							continue;
+					}
+					// The configured virtual controller type, not the physical HID connection.
+					const Opt& type = g_screens[screen].opts[0];
+					const std::string value = ReadOption(type);
+					const auto choice = std::find_if(type.ch, type.ch + type.nch,
+						[&](const Choice& entry) { return value == entry.val; });
+					rows.push_back(ScreenLink(screen, choice != type.ch + type.nch ? choice->label : value));
+				}
+				rows.push_back(ScreenLink(SCR_HOTKEYS));
 				break;
 			}
 		}
@@ -1160,7 +1267,7 @@ void SwitchQuickMenu::Toggle()
 	Host::RunOnCPUThread(ToggleNow);
 }
 
-bool SwitchQuickMenu::CaptureInput(u64 held, u64 pressed)
+bool SwitchQuickMenu::CaptureInput(u64 held, u64 pressed, u64 stick_directions)
 {
 	using Clock = std::chrono::steady_clock;
 	using namespace std::chrono_literals;
@@ -1196,7 +1303,7 @@ bool SwitchQuickMenu::CaptureInput(u64 held, u64 pressed)
 		else if (!s_toggle_pending.load(std::memory_order_acquire))
 		{
 			constexpr u64 directions = HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right;
-			const u64 direction = held & directions;
+			const u64 direction = (held | stick_directions) & directions;
 			const auto now = Clock::now();
 			if (direction != last_direction || (pressed & directions))
 			{
@@ -1246,6 +1353,23 @@ void SwitchQuickMenu::Render()
 {
 	if (!IsOpen())
 		return;
+
+	// Refresh live status text (e.g. "Preparing" -> "Adaptive" / "Fixed 2x") without waiting for a button press.
+	static bool s_last_lsfg_preparing = false;
+	static std::atomic_bool s_lsfg_refresh_pending{false};
+	const bool lsfg_preparing = SwitchLSFG_IsPreparing();
+	if (lsfg_preparing != s_last_lsfg_preparing)
+	{
+		s_last_lsfg_preparing = lsfg_preparing;
+		if (!s_lsfg_refresh_pending.exchange(true, std::memory_order_acq_rel))
+		{
+			Host::RunOnCPUThread([]() {
+				s_lsfg_refresh_pending.store(false, std::memory_order_release);
+				if (SwitchQuickMenu::IsOpen())
+					Publish();
+			});
+		}
+	}
 
 	std::shared_ptr<const View> view;
 	{

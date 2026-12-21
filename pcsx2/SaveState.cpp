@@ -273,8 +273,14 @@ bool SaveStateBase::FreezeInternals(Error* error)
 
 		okay = okay && g_Sio0.DoState(sw);
 		okay = okay && g_Sio2.DoState(sw);
-		okay = okay && g_MultitapArr.at(0).DoState(sw);
-		okay = okay && g_MultitapArr.at(1).DoState(sw);
+		for (u32 port = 0; port < SIO::PORTS; port++)
+		{
+			auto& tap = g_MultitapArr.at(port);
+			okay = okay && tap.DoState(sw);
+			// A state saved with a multitap can restore a nonzero slot after it was unplugged.
+			if (sw.IsReading() && !EmuConfig.Pad.IsMultitapPortEnabled(port))
+				tap.FullReset();
+		}
 
 		if (!okay || !sw.IsGood())
 			return false;

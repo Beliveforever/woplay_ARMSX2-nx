@@ -249,7 +249,10 @@ struct GSSWThreadStats
 	double usage = 0.0;
 	double time = 0.0;
 };
-std::vector<GSSWThreadStats> s_gs_sw_threads;
+static constexpr u32 MAX_GS_SW_THREADS = 64;
+static std::mutex s_gs_sw_threads_mutex;
+static std::array<GSSWThreadStats, MAX_GS_SW_THREADS> s_gs_sw_threads;
+static u32 s_gs_sw_thread_count = 0;
 
 static float s_average_gpu_time = 0.0f;
 static float s_last_gpu_time = 0.0f;
@@ -333,8 +336,11 @@ void PerformanceMetrics::Reset()
 	SampleIOPThreadCPUTime(); // rebases the running total; the delta is deliberately dropped
 	s_last_ticks = GetCPUTicks();
 
-	for (GSSWThreadStats& stat : s_gs_sw_threads)
-		stat.last_cpu_time = stat.handle.GetCPUTime();
+	{
+		std::unique_lock lock(s_gs_sw_threads_mutex);
+		for (u32 i = 0; i < s_gs_sw_thread_count; ++i)
+			s_gs_sw_threads[i].last_cpu_time = s_gs_sw_threads[i].handle.GetCPUTime();
+	}
 }
 
 void PerformanceMetrics::Update(bool gs_register_write, bool fb_blit, bool is_skipping_present)
@@ -445,13 +451,17 @@ void PerformanceMetrics::Update(bool gs_register_write, bool fb_blit, bool is_sk
 	s_vu_thread_time = static_cast<double>(vu_delta) * time_divider;
 	s_iop_thread_time = static_cast<double>(iop_delta) * time_divider;
 
-	for (GSSWThreadStats& thread : s_gs_sw_threads)
 	{
-		const u64 time = thread.handle.GetCPUTime();
-		const u64 delta = time - thread.last_cpu_time;
-		thread.last_cpu_time = time;
-		thread.usage = static_cast<double>(delta) * pct_divider;
-		thread.time = static_cast<double>(delta) * time_divider;
+		std::unique_lock lock(s_gs_sw_threads_mutex);
+		for (u32 i = 0; i < s_gs_sw_thread_count; ++i)
+		{
+			GSSWThreadStats& thread = s_gs_sw_threads[i];
+			const u64 time = thread.handle.GetCPUTime();
+			const u64 delta = time - thread.last_cpu_time;
+			thread.last_cpu_time = time;
+			thread.usage = static_cast<double>(delta) * pct_divider;
+			thread.time = static_cast<double>(delta) * time_divider;
+		}
 	}
 
 	// Rolling perf log (uses this window's frame count before it resets).
@@ -702,14 +712,25 @@ u64 PerformanceMetrics::GetCPUThreadCPUTime()
 	return s_cpu_thread_handle.GetCPUTime();
 }
 
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((noipa))
+#endif
 void PerformanceMetrics::SetGSSWThreadCount(u32 count)
 {
-	s_gs_sw_threads.clear();
-	s_gs_sw_threads.resize(count);
+	std::unique_lock lock(s_gs_sw_threads_mutex);
+	const u32 prev_count = s_gs_sw_thread_count;
+	const u32 next_count = std::min(count, MAX_GS_SW_THREADS);
+	const u32 reset_count = std::max(prev_count, next_count);
+	for (u32 i = 0; i < reset_count; ++i)
+		s_gs_sw_threads[i] = GSSWThreadStats{};
+	s_gs_sw_thread_count = next_count;
 }
 
 void PerformanceMetrics::SetGSSWThread(u32 index, Threading::ThreadHandle thread)
 {
+	std::unique_lock lock(s_gs_sw_threads_mutex);
+	if (index >= s_gs_sw_thread_count)
+		return;
 	s_gs_sw_threads[index].last_cpu_time = thread ? thread.GetCPUTime() : 0;
 	s_gs_sw_threads[index].handle = std::move(thread);
 }
@@ -865,17 +886,20 @@ float PerformanceMetrics::GetIOPThreadAverageTime()
 
 u32 PerformanceMetrics::GetGSSWThreadCount()
 {
-	return static_cast<u32>(s_gs_sw_threads.size());
+	std::unique_lock lock(s_gs_sw_threads_mutex);
+	return s_gs_sw_thread_count;
 }
 
 double PerformanceMetrics::GetGSSWThreadUsage(u32 index)
 {
-	return s_gs_sw_threads[index].usage;
+	std::unique_lock lock(s_gs_sw_threads_mutex);
+	return (index < s_gs_sw_thread_count) ? s_gs_sw_threads[index].usage : 0.0;
 }
 
 double PerformanceMetrics::GetGSSWThreadAverageTime(u32 index)
 {
-	return s_gs_sw_threads[index].time;
+	std::unique_lock lock(s_gs_sw_threads_mutex);
+	return (index < s_gs_sw_thread_count) ? s_gs_sw_threads[index].time : 0.0;
 }
 
 float PerformanceMetrics::GetGPUUsage()

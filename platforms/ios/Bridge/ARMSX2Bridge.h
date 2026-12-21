@@ -53,6 +53,7 @@ typedef NS_ENUM(NSInteger, ARMSX2PadButton) {
 typedef void (^ARMSX2SaveStateCompletion)(BOOL success);
 typedef void (^ARMSX2TemporaryStateCreationCompletion)(NSString * _Nullable token);
 typedef void (^ARMSX2RetroAchievementsCompletion)(BOOL success, NSString * _Nonnull message);
+typedef void (^ARMSX2RetroAchievementsLeaderboardCompletion)(NSArray<NSDictionary<ARMSX2RAStateKey, id> *> * _Nonnull entries, NSInteger totalEntries, NSString * _Nullable error);
 
 @interface ARMSX2Bridge : NSObject
 
@@ -334,10 +335,52 @@ typedef void (^ARMSX2RetroAchievementsCompletion)(BOOL success, NSString * _Nonn
 
 @end
 
+typedef NS_ENUM(NSInteger, ARMSX2ChdCompression) {
+    ARMSX2ChdCompressionFastLoading = 0,
+    ARMSX2ChdCompressionSmallest = 1,
+};
+
+typedef NS_ENUM(NSInteger, ARMSX2ChdPhase) {
+    ARMSX2ChdPhaseCompressing = 0,
+    ARMSX2ChdPhaseChecking = 1,
+};
+
+typedef NS_ENUM(NSInteger, ARMSX2ChdError) {
+    ARMSX2ChdErrorFailed = 1,
+    ARMSX2ChdErrorNoSpace = 2,
+    ARMSX2ChdErrorCancelled = 3,
+    ARMSX2ChdErrorExists = 4,
+};
+
+extern NSString *_Nonnull const ARMSX2ChdErrorDomain;
+
+@interface ARMSX2Bridge (Chd)
+
+/// The CHD a game file converts to: same folder, same name.
++ (nonnull NSString *)chdPathForGameAtPath:(nonnull NSString *)path;
+/// Predicted CHD size from sample parts of the disc, or 0 when the file cannot be converted.
++ (unsigned long long)estimateChdBytesForGameAtPath:(nonnull NSString *)path compression:(ARMSX2ChdCompression)compression;
+/// Blocks until done. Writes the CHD, reads it back in full against the original, and returns its path.
+/// The original is left alone. `progress` returns NO to cancel; threads 0 uses every core.
++ (nullable NSString *)convertGameAtPath:(nonnull NSString *)path
+                             compression:(ARMSX2ChdCompression)compression
+                                 threads:(NSInteger)threads
+                                progress:(nullable BOOL (^)(ARMSX2ChdPhase phase, double fraction))progress
+                                   error:(NSError * _Nullable * _Nullable)error;
++ (BOOL)deleteGameFileAtPath:(nonnull NSString *)path error:(NSError * _Nullable * _Nullable)error;
+/// Moves the favourite and the remembered boot game from one library key (bootName) to another.
++ (void)moveGameKeyFrom:(nonnull NSString *)oldKey to:(nonnull NSString *)newKey;
+/// Keep Both: the CHD gets the original's favourite too.
++ (void)copyFavoriteFrom:(nonnull NSString *)oldKey to:(nonnull NSString *)newKey;
+
+@end
+
 @interface ARMSX2Bridge (TexturePacks)
 
 // Runtime disc identity
 + (nonnull NSString *)currentDiscIdentity;
+// The running game's GameDB title, or "" with no game.
++ (nonnull NSString *)currentGameTitle;
 // The folder name the texture loader reads, unlike currentDiscIdentity which normalizes it.
 + (nonnull NSString *)currentTextureSerial;
 + (void)reloadTextureReplacements;
@@ -401,6 +444,12 @@ typedef void (^ARMSX2RetroAchievementsCompletion)(BOOL success, NSString * _Nonn
 // RetroAchievements
 + (nonnull NSDictionary<ARMSX2RAStateKey, id> *)retroAchievementsState;
 + (nonnull NSArray<NSDictionary<ARMSX2RAStateKey, id> *> *)retroAchievementsForCurrentGame;
++ (nonnull NSDictionary<ARMSX2RAStateKey, id> *)retroAchievementsIndicators;
++ (nonnull NSArray<NSDictionary<ARMSX2RAStateKey, id> *> *)retroAchievementsSubsets;
++ (nonnull NSArray<NSDictionary<ARMSX2RAStateKey, id> *> *)retroAchievementsLeaderboards;
+// first 0 fetches the entries around the player. The completion runs on the main queue.
++ (void)fetchRetroAchievementsLeaderboard:(NSInteger)leaderboardId first:(NSInteger)first count:(NSInteger)count completion:(nonnull ARMSX2RetroAchievementsLeaderboardCompletion)completion NS_SWIFT_NAME(fetchRetroAchievementsLeaderboard(id:first:count:completion:));
++ (void)fetchRetroAchievementsProgressForImage:(nonnull NSString *)path completion:(void (^ _Nonnull)(NSDictionary<ARMSX2RAStateKey, id> * _Nullable progress))completion NS_SWIFT_NAME(fetchRetroAchievementsProgress(forImage:completion:));
 + (nullable ARMSX2RetroAchievementsToastInfo *)consumePendingRetroAchievementsNotification;
 + (BOOL)isRetroAchievementsHardcoreActive;
 + (void)setRetroAchievementsEnabled:(BOOL)enabled;
@@ -408,6 +457,8 @@ typedef void (^ARMSX2RetroAchievementsCompletion)(BOOL success, NSString * _Nonn
 + (void)setRetroAchievementsNotifications:(BOOL)enabled;
 + (void)setRetroAchievementsLeaderboards:(BOOL)enabled;
 + (void)setRetroAchievementsOverlays:(BOOL)enabled;
+// key is the [Achievements] ini key: LBOverlays, SoundEffects, BonusSets, EncoreMode, SpectatorMode or UnofficialTestMode.
++ (void)setRetroAchievementsSetting:(nonnull NSString *)key enabled:(BOOL)enabled NS_SWIFT_NAME(setRetroAchievementsSetting(_:enabled:));
 + (void)loginRetroAchievementsWithUsername:(nonnull NSString *)username password:(nonnull NSString *)password completion:(nullable ARMSX2RetroAchievementsCompletion)completion NS_SWIFT_NAME(loginRetroAchievements(username:password:completion:));
 + (void)logoutRetroAchievements;
 

@@ -37,7 +37,7 @@ target_include_directories(yadokari PRIVATE
 
 set(YADOKARI_NRO_VERSION "${ARMSX2_VERSION}")
 if(NOT YADOKARI_NRO_VERSION)
-	set(YADOKARI_NRO_VERSION "1.0.3")
+	set(YADOKARI_NRO_VERSION "1.0.4")
 endif()
 
 set(YADOKARI_CORE_LINK_TARGETS PCSX2)
@@ -212,6 +212,12 @@ add_custom_command(
 	VERBATIM
 )
 list(APPEND DK3D_DKSH_FILES "${DK3D_ROMFS_SHADER_DIR}/cas_csh.dksh")
+
+# Open MAKO Scaler (GPL-3.0-or-later) and SMAA 1x (MIT) compute shaders, independent of Lossless.dll.
+dk3d_add_shader(mako_scale_csh comp)
+dk3d_add_shader_variant(mako_smaa_csh comp mako_smaa_edges_csh MAKO_SMAA_EDGES)
+dk3d_add_shader_variant(mako_smaa_csh comp mako_smaa_weights_csh MAKO_SMAA_WEIGHTS)
+dk3d_add_shader_variant(mako_smaa_csh comp mako_smaa_blend_csh MAKO_SMAA_BLEND)
 
 # The tfx source itself, which the renderer specialises per draw and compiles at runtime.
 add_custom_command(

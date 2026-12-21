@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "GS/Renderers/Common/GSDevice.h"
+#include "GS/Renderers/Common/MakoSmaaTables.h"
 #ifdef ARMSX2_EMBEDDED_RESOURCES
 #include "EmbeddedResources.h"
 #endif
@@ -1462,6 +1463,12 @@ void GSDevice::ClearCurrent()
 	delete m_fsr1_easu;
 	delete m_fsr1_output;
 	delete m_sgsr_output;
+	delete m_mako_scale_output;
+	delete m_mako_smaa_edges;
+	delete m_mako_smaa_weights;
+	delete m_mako_smaa_output;
+	delete m_mako_smaa_area;
+	delete m_mako_smaa_search;
 
 	m_merge = nullptr;
 	m_weavebob = nullptr;
@@ -1475,6 +1482,12 @@ void GSDevice::ClearCurrent()
 	m_fsr1_easu = nullptr;
 	m_fsr1_output = nullptr;
 	m_sgsr_output = nullptr;
+	m_mako_scale_output = nullptr;
+	m_mako_smaa_edges = nullptr;
+	m_mako_smaa_weights = nullptr;
+	m_mako_smaa_output = nullptr;
+	m_mako_smaa_area = nullptr;
+	m_mako_smaa_search = nullptr;
 }
 
 void GSDevice::Merge(GSTexture* sTex[3], GSVector4* sRect, GSVector4* dRect, const MergeTopBand* top_band, const GSVector2i& fs, const GSRegPMODE& PMODE, const GSRegEXTBUF& EXTBUF, u32 c)
@@ -2029,6 +2042,105 @@ void GSDevice::SGSRUpscale(GSTexture*& tex, GSVector4i& src_rect, GSVector4& src
 	tex = m_sgsr_output;
 	src_rect = GSVector4i(0, 0, dst_width, dst_height);
 	src_uv = GSVector4(0.0f, 0.0f, 1.0f, 1.0f);
+}
+
+bool GSDevice::MakoScaleUpscale(GSTexture*& tex, GSVector4i& src_rect, GSVector4& src_uv, const GSVector4& draw_rect,
+	float sharpness)
+{
+	FlushDeferredDraws();
+	const int dst_width = static_cast<int>(std::ceil(draw_rect.z - draw_rect.x));
+	const int dst_height = static_cast<int>(std::ceil(draw_rect.w - draw_rect.y));
+	if (dst_width <= 0 || dst_height <= 0 || src_rect.rempty())
+		return false;
+
+	GSTexture* src_tex = tex;
+	if (!m_mako_scale_output || m_mako_scale_output->GetWidth() != dst_width || m_mako_scale_output->GetHeight() != dst_height)
+	{
+		delete m_mako_scale_output;
+		m_mako_scale_output = CreateSurface(GSTexture::ShaderWriteTexture, dst_width, dst_height, 1, GSTexture::Format::Color);
+		if (!m_mako_scale_output)
+		{
+			Console.Error("Failed to allocate MAKO Scaler texture.");
+			return false;
+		}
+	}
+
+	if (!DoMakoScale(src_tex, m_mako_scale_output, src_rect, std::clamp(sharpness, 0.0f, 1.0f)))
+		return false;
+
+	tex = m_mako_scale_output;
+	src_rect = GSVector4i(0, 0, dst_width, dst_height);
+	src_uv = GSVector4(0.0f, 0.0f, 1.0f, 1.0f);
+	return true;
+}
+
+bool GSDevice::MakoSMAA(GSTexture*& tex, GSVector4i& /*src_rect*/, GSVector4& /*src_uv*/)
+{
+	FlushDeferredDraws();
+	if (!tex)
+		return false;
+
+	const int w = tex->GetWidth();
+	const int h = tex->GetHeight();
+	if (w <= 0 || h <= 0)
+		return false;
+
+	// Lazily upload SMAA 1x lookup tables (MIT, iryoku/smaa via MAKO) expanded into RGBA8
+	// so every GPU backend (Vulkan, Deko3D, Drako3D) samples them uniformly.
+	if (!m_mako_smaa_area)
+	{
+		const u32 aw = mako::layer::embedded::smaaAreaTableWidth;
+		const u32 ah = mako::layer::embedded::smaaAreaTableHeight;
+		m_mako_smaa_area = CreateTexture(static_cast<int>(aw), static_cast<int>(ah), 1, GSTexture::Format::Color);
+		if (!m_mako_smaa_area)
+			return false;
+		std::vector<u8> rgba(aw * ah * 4u);
+		const auto& src = mako::layer::embedded::smaaAreaTable;
+		for (u32 i = 0; i < aw * ah; ++i)
+		{
+			rgba[i * 4u + 0u] = src[i * 2u + 0u];
+			rgba[i * 4u + 1u] = src[i * 2u + 1u];
+			rgba[i * 4u + 2u] = 0u;
+			rgba[i * 4u + 3u] = 255u;
+		}
+		m_mako_smaa_area->Update(GSVector4i(0, 0, static_cast<int>(aw), static_cast<int>(ah)), rgba.data(), aw * 4u);
+	}
+	if (!m_mako_smaa_search)
+	{
+		const u32 sw = mako::layer::embedded::smaaSearchTableWidth;
+		const u32 sh = mako::layer::embedded::smaaSearchTableHeight;
+		m_mako_smaa_search = CreateTexture(static_cast<int>(sw), static_cast<int>(sh), 1, GSTexture::Format::Color);
+		if (!m_mako_smaa_search)
+			return false;
+		std::vector<u8> rgba(sw * sh * 4u);
+		const auto& src = mako::layer::embedded::smaaSearchTable;
+		for (u32 i = 0; i < sw * sh; ++i)
+		{
+			rgba[i * 4u + 0u] = src[i];
+			rgba[i * 4u + 1u] = 0u;
+			rgba[i * 4u + 2u] = 0u;
+			rgba[i * 4u + 3u] = 255u;
+		}
+		m_mako_smaa_search->Update(GSVector4i(0, 0, static_cast<int>(sw), static_cast<int>(sh)), rgba.data(), sw * 4u);
+	}
+
+	auto ensure_rw = [this, w, h](GSTexture*& slot) -> bool {
+		if (!slot || slot->GetWidth() != w || slot->GetHeight() != h)
+		{
+			delete slot;
+			slot = CreateSurface(GSTexture::ShaderWriteTexture, w, h, 1, GSTexture::Format::Color);
+		}
+		return slot != nullptr;
+	};
+
+	if (!ensure_rw(m_mako_smaa_edges) || !ensure_rw(m_mako_smaa_weights) || !ensure_rw(m_mako_smaa_output))
+		return false;
+
+	if (!DoMakoSMAA(tex, m_mako_smaa_edges, m_mako_smaa_weights, m_mako_smaa_area, m_mako_smaa_search, m_mako_smaa_output))
+		return false;
+
+	tex = m_mako_smaa_output;
+	return true;
 }
 
 bool GSHWDrawConfig::BlendState::IsEffective(ColorMaskSelector colormask) const

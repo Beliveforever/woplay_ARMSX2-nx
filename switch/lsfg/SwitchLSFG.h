@@ -1,12 +1,15 @@
-// SPDX-License-Identifier: GPL-3.0+
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
 
+#include "switch/lsfg/SwitchLSFGScheduler.h"
+
 #include <cstdint>
 
-// LSFG 2x frame generation on the Switch 2 cores: lsfg-vk behind lsfg_bridge on the Vulkan core (SwitchLSFGVulkan.h),
-// lsfg-deko3d on the Drako3D core (deko3d/). The shaders come from the player's Lossless.dll at run time. The launcher
-// prepares it ([Switch] FrameGeneration...); each game starts with it off and the quick menu turns it on.
+// LSFG frame generation and open MAKO post-processing on Nintendo Switch & Switch 2 cores:
+// lsfg-vk behind lsfg_bridge on the Vulkan core (SwitchLSFGVulkan.h), lsfg-deko3d on the
+// Deko3D / Drako3D core (deko3d/). Frame-generation shaders come from the user's Lossless.dll
+// at runtime (never bundled); open MAKO Scaler and SMAA work independently of Lossless.dll.
 
 // The DLL and the caches, on the SD card (newlib's default device). The DLL is looked for in the folder homebrew shares
 // first, then in ARMSX2-nx's own.
@@ -27,6 +30,9 @@ const char* SwitchLSFG_DllPath();
 // Reads the launcher's settings and checks for the DLL. The Vulkan core calls it before it creates its Vulkan instance.
 void SwitchLSFG_Configure(bool deko3d);
 
+// Re-reads runtime-changeable LSFG and MAKO post-processing settings (called when changed in the quick menu).
+void SwitchLSFG_ReloadRuntimeSettings();
+
 // The game's state at each present (GS thread): running with the quick menu closed, and in fast forward.
 void SwitchLSFG_SetGameState(bool in_game, bool fast_forward);
 
@@ -39,13 +45,31 @@ struct SwitchLSFGState
 	uint32_t speed_control_state = 0; // changes with every fast-forward transition
 	float flow_scale = 0.5f; // the optical-flow resolution: 0.25, 0.5 or 1
 	bool performance = true;
-	bool high_refresh = false; // the 120 Hz Docked Mode option
+	bool high_refresh = false; // the 120 Hz Docked Mode option (Switch 2)
+	SwitchLSFGMode mode = SwitchLSFGMode::Adaptive;
+	uint32_t multiplier = 2; // 2..4 (Fixed multiplier or Adaptive max multiplier)
+	uint32_t target_fps = 0; // 0 = auto display refresh, or 50/60/90/120
+	bool fp16 = false; // request FP16 shaders where supported (falls back safely to FP32)
 };
 SwitchLSFGState SwitchLSFG_PollState();
 
+// Open MAKO post-processing settings (completely independent of LSFG / Lossless.dll).
+struct SwitchMakoPostConfig
+{
+	bool scaler_enabled = false;
+	uint32_t scaler_sharpness = 50; // 0..100
+	bool smaa_enabled = false;
+};
+SwitchMakoPostConfig SwitchLSFG_GetMakoPostConfig();
+
 // The renderer's verdict: whether it can generate (setup, shaders), whether the game runs at the display's rate on its
-// own (native-rate passthrough), and whether the Drako3D shaders are still being prepared.
+// own (native-rate passthrough), and whether the Deko3D/Drako3D shaders are still being prepared.
 void SwitchLSFG_SetStatus(bool available, bool high_rate, bool preparing = false);
+
+// Tracks how many generated frames were actually presented during the most recent EndPresentFrame
+// (used on Switch 1 so SaltyNX reports real + generated output FPS accurately).
+void SwitchLSFG_SetLastGeneratedCount(uint32_t count);
+uint32_t SwitchLSFG_TakeLastGeneratedCount();
 
 bool SwitchLSFG_IsPrepared();
 bool SwitchLSFG_IsInstalled();
@@ -53,9 +77,13 @@ bool SwitchLSFG_IsAvailable();
 bool SwitchLSFG_IsPreparing();
 bool SwitchLSFG_IsEnabled();
 bool SwitchLSFG_IsHighRatePassthrough();
-// Whether frame generation doubles a game at source_fps: 30 FPS, and 50/60 FPS at 120 Hz.
+bool SwitchLSFG_WantsFp16();
+SwitchLSFGMode SwitchLSFG_GetMode();
+uint32_t SwitchLSFG_GetMultiplier();
+uint32_t SwitchLSFG_GetTargetFps();
+// Whether frame generation supports a game running at source_fps (covers PAL 25/50 FPS & NTSC 30/60 FPS).
 bool SwitchLSFG_DoublesSourceRate(float source_fps);
-// The quick menu's switch. False when it cannot be turned on (unavailable, or a rate it does not double).
+// The quick menu's switch. False when it cannot be turned on (unavailable, or unsupported rate).
 bool SwitchLSFG_RequestEnabled(bool enabled, float source_fps);
 // A game started or ended: frame generation is off again.
 void SwitchLSFG_ResetSession();

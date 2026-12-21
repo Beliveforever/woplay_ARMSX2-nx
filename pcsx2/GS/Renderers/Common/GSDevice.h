@@ -1826,6 +1826,12 @@ protected:
 	GSTexture* m_fsr1_easu = nullptr; ///< FSR1 EASU output, at display size; RCAS reads it back.
 	GSTexture* m_fsr1_output = nullptr; ///< FSR1 RCAS output, the texture actually presented.
 	GSTexture* m_sgsr_output = nullptr; ///< SGSR output. One pass, so one target, unlike FSR1.
+	GSTexture* m_mako_scale_output = nullptr; ///< Open MAKO spatial scaler output.
+	GSTexture* m_mako_smaa_edges = nullptr;   ///< Open MAKO SMAA pass 1 (edges).
+	GSTexture* m_mako_smaa_weights = nullptr; ///< Open MAKO SMAA pass 2 (blending weights).
+	GSTexture* m_mako_smaa_output = nullptr;  ///< Open MAKO SMAA pass 3 (blended output).
+	GSTexture* m_mako_smaa_area = nullptr;    ///< SMAA 1x AreaTex lookup table (160x80).
+	GSTexture* m_mako_smaa_search = nullptr;  ///< SMAA 1x SearchTex lookup table (64x16).
 	GSTexture* m_colclip_rt = nullptr; ///< Temp hw colclip texture
 	GSTexture* m_ds_as_rt = nullptr; ///< Depth as color
 
@@ -1909,6 +1915,11 @@ protected:
 	/// No-op in the base class, like the FSR1 pair above.
 	virtual bool DoSGSR(GSTexture* sTex, GSTexture* dTex, const std::array<u32, NUM_SGSR_CONSTANTS>& constants,
 		bool edge_direction) { return false; }
+
+	/// Open MAKO Spatial Scaler (GPL-3.0-or-later) and SMAA 1x (MIT), independent of LSFG.
+	virtual bool DoMakoScale(GSTexture* sTex, GSTexture* dTex, const GSVector4i& src_rect, float sharpness) { return false; }
+	virtual bool DoMakoSMAA(GSTexture* sTex, GSTexture* edgesTex, GSTexture* weightsTex,
+		GSTexture* areaTex, GSTexture* searchTex, GSTexture* dTex) { return false; }
 
 	/// Perform texture operations for ImGui
 	void UpdateImGuiTextures();
@@ -2428,6 +2439,13 @@ public:
 	/// the point of having it: SGSR was designed for Adreno, FSR1's two passes were not.
 	void SGSRUpscale(GSTexture*& tex, GSVector4i& src_rect, GSVector4& src_uv, const GSVector4& draw_rect,
 		bool edge_direction);
+
+	/// Open MAKO Spatial Scaler: single-pass sharpened cubic upsample with anti-ringing.
+	bool MakoScaleUpscale(GSTexture*& tex, GSVector4i& src_rect, GSVector4& src_uv, const GSVector4& draw_rect,
+		float sharpness);
+
+	/// Open MAKO SMAA 1x (HIGH): 3-pass morphological antialiasing, independent of LSFG.
+	bool MakoSMAA(GSTexture*& tex, GSVector4i& src_rect, GSVector4& src_uv);
 
 	/// Remote play (GSRemotePlay.h), once per presented vsync, before the present opens. While remote
 	/// play runs: draws src's src_uv part into the stream's frame at area (x, y, width, height, as

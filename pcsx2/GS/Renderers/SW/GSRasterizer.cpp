@@ -1982,6 +1982,9 @@ GSRasterizerList::GSRasterizerList(int threads)
 
 GSRasterizerList::~GSRasterizerList()
 {
+	// Join worker threads before clearing PerformanceMetrics::s_gs_sw_threads so
+	// OnWorkerStartup cannot write out-of-bounds if teardown races worker startup.
+	m_workers.clear();
 	PerformanceMetrics::SetGSSWThreadCount(0);
 	_aligned_free(m_scanline);
 }

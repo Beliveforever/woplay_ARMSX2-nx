@@ -32,6 +32,8 @@ void WoPlayPS2Action(int, int);
 #include "HorizonException.h"
 #include "HorizonHost.h"
 #include "HorizonThreadWrap.h"
+#include "SwitchInput.h"
+#include "switch/SingleJoyCon.h"
 #ifdef YADOKARI_USB_STORAGE
 #include "HorizonUsbStorage.h"
 #endif
@@ -115,7 +117,9 @@ namespace
 
 	constexpr u64 INPUT_POLL_NS = 16'000'000ULL;
 	constexpr float STICK_DEADZONE = 0.15f;
-	constexpr u32 NUM_LOCAL_PLAYERS = 2;
+	constexpr u32 NUM_LOCAL_PLAYERS = SwitchInput::NUM_PLAYERS;
+	static_assert(NUM_LOCAL_PLAYERS == Pad::NUM_CONTROLLER_PORTS);
+	static_assert(NUM_LOCAL_PLAYERS == std::size(SwitchSettings::PAD_BINDINGS[0].keys));
 	std::string s_launch_image;
 	// A mod's ELF, booted with the game's disc inserted (VMBootParameters::elf_override).
 	std::string s_launch_elf;
@@ -572,7 +576,17 @@ namespace
 	static_assert(std::size(PS2_BUTTONS) == std::size(SwitchSettings::PAD_BINDINGS));
 	static_assert(std::size(SWITCH_BUTTONS) == std::size(SwitchSettings::C_npad));
 	std::array<std::array<std::atomic<u64>, std::size(PS2_BUTTONS)>, NUM_LOCAL_PLAYERS> s_pad_buttons{};
-	std::array<std::atomic<u32>, NUM_LOCAL_PLAYERS> s_pad_vibration{};
+	SwitchInput::PadPorts s_pad_ports;
+	std::atomic<u64> s_turbo_toggle_mask{0};
+
+	u64 GetTurboToggleMask(std::string_view binding)
+	{
+		if (binding == "StickR") return HidNpadButton_StickR;
+		if (binding == "StickL") return HidNpadButton_StickL;
+		if (binding == "StickL+StickR") return HidNpadButton_StickL | HidNpadButton_StickR;
+		if (binding == "ZL+ZR+StickR") return HidNpadButton_ZL | HidNpadButton_ZR | HidNpadButton_StickR;
+		return 0;
+	}
 
 	struct RumbleDevice
 	{
@@ -613,29 +627,8 @@ namespace
 		SendRumble(device, strength);
 	}
 
-	// GameShare: the guest's controller drives its player (controller 2, or controller 1 when the roles are swapped)
-	// and the console's controllers the other one in order
-	struct PlayerSource
-	{
-		bool guest;
-		u32 slot;
-	};
-
-	PlayerSource GetPlayerSource(u32 player)
-	{
-#ifdef __SWITCH2__
-		if (!nx2GameShareActive())
-			return {false, player};
-		const u32 guest_player = nx2GameShareSwapRoles() ? 0 : 1;
-		if (player == guest_player)
-			return {true, 0};
-		return {false, player < guest_player ? player : player - 1};
-#else
-		return {false, player};
-#endif
-	}
-
 	std::array<PadState, NUM_LOCAL_PLAYERS> s_pads;
+	PadState s_handheld;
 	std::thread s_input_thread;
 	std::atomic_bool s_input_stop{false};
 
@@ -689,9 +682,10 @@ namespace
 			PadDualshock2::Inputs::PAD_R_UP, PadDualshock2::Inputs::PAD_R_DOWN);
 	}
 
-	void FeedGamePad(u32 player, PadState& pad, u64 held, bool captured = false)
+	SwitchInput::PadSample ReadPad(const PadState& pad, u64 consumed = 0)
 	{
-		FeedGamePad(player, held, padGetStickPos(&pad, 0), padGetStickPos(&pad, 1), captured);
+		return SwitchInput::NormalizePad(padGetStyleSet(&pad), padGetButtons(&pad) & ~consumed,
+			padGetStickPos(&pad, 0), padGetStickPos(&pad, 1));
 	}
 
 	void InputPollLoop()
@@ -700,6 +694,9 @@ namespace
 		if (!Horizon::PinCallingThreadToCore3())
 			Horizon::ReserveCore3ForCallingThread();
 		bool was_captured = false;
+		SwitchInput::TurboHotkey turbo;
+		u64 previous_menu_held = 0;
+		u32 previous_player1_style = 0;
 		std::array<RumbleDevice, NUM_LOCAL_PLAYERS> rumble{};
 #ifdef __SWITCH2__
 		u64 guest_held_before = 0;
@@ -710,12 +707,9 @@ namespace
 			if (!hidGetSharedmemAddr())
 				return;
 
-			std::array<u64, NUM_LOCAL_PLAYERS> held{};
-			for (u32 player = 0; player < NUM_LOCAL_PLAYERS; player++)
-			{
-				padUpdate(&s_pads[player]);
-				held[player] = padGetButtons(&s_pads[player]);
-			}
+			padUpdate(&s_handheld);
+			for (PadState& pad : s_pads)
+				padUpdate(&pad);
 
 #ifdef __SWITCH2__
 			// (GameShare's guest opens and uses the quick menu too)
@@ -723,8 +717,10 @@ namespace
 			const u64 guest_held = nx2GameShareGetGuestInput(&guest) ? guest.buttons : 0;
 			const u64 guest_down = guest_held & ~guest_held_before;
 			guest_held_before = guest_held;
+			const u32 guest_pad = nx2GameShareActive() ? (nx2GameShareSwapRoles() ? 0 : 1) : SwitchInput::NO_PAD;
 #else
 			constexpr u64 guest_held = 0, guest_down = 0;
+			constexpr u32 guest_pad = SwitchInput::NO_PAD;
 #endif
 #ifndef __SWITCH2__
 			if (wo_nx_active())
@@ -737,44 +733,65 @@ namespace
 					});
 			}
 #endif
+			const u32 player1_style = padGetStyleSet(&s_pads[0]) | padGetStyleSet(&s_handheld);
+			const bool style_changed = player1_style != previous_player1_style;
+			const auto external = ReadPad(s_pads[0]);
+			const u64 directions = SwitchInput::MenuDirections(external);
+			const u64 buttons = external.buttons | padGetButtons(&s_handheld);
+			const u64 menu_held = buttons | directions;
+			const u64 menu_down = style_changed ? 0 : (menu_held & ~previous_menu_held);
+			previous_menu_held = menu_held;
+			previous_player1_style = player1_style;
 			const bool captured =
 #ifndef __SWITCH2__
 				wo_nx_active() ? wo_nx_paused() :
 #endif
-				SwitchQuickMenu::CaptureInput(held[0] | guest_held, padGetButtonsDown(&s_pads[0]) | guest_down);
+				SwitchQuickMenu::CaptureInput(buttons | guest_held, menu_down | guest_down, directions);
 			const VMState state = VMManager::GetState();
-			if ((!captured && state == VMState::Running) || (captured && !was_captured && VMManager::HasValidVM()))
+			// Use native input from physical player 1. Run the limiter change on the CPU thread.
+			// Require a fresh press after changing the binding or leaving the quick menu.
+			if (style_changed)
+				turbo = {};
+			// Match and consume physical hotkeys before a single right Joy-Con maps R3 to L3.
+			const u64 raw = padGetButtons(&s_pads[0]) | padGetButtons(&s_handheld);
+			const bool turbo_pressed = turbo.Update(raw, s_turbo_toggle_mask.load(std::memory_order_relaxed));
+			if (turbo_pressed && !style_changed && !captured && !was_captured && state == VMState::Running)
 			{
-				for (u32 player = 0; player < NUM_LOCAL_PLAYERS; player++)
-				{
-					const PlayerSource source = GetPlayerSource(player);
-#ifdef __SWITCH2__
-					if (source.guest)
-						FeedGamePad(player, guest_held, {guest.stick[0], guest.stick[1]}, {guest.stick[2], guest.stick[3]},
-							captured);
-					else
-#endif
-						FeedGamePad(player, s_pads[source.slot], held[source.slot], captured);
-				}
+				Host::RunOnCPUThread([]() {
+					if (VMManager::GetState() == VMState::Running)
+						VMManager::SetLimiterMode(VMManager::GetLimiterMode() == LimiterModeType::Turbo ?
+							LimiterModeType::Nominal : LimiterModeType::Turbo);
+				});
 			}
-			std::array<u32, NUM_LOCAL_PLAYERS> slot_rumble{};
-			for (u32 player = 0; player < NUM_LOCAL_PLAYERS; ++player)
-			{
-				const u32 strength =
-					captured || state != VMState::Running ? 0 : s_pad_vibration[player].load(std::memory_order_relaxed);
-				const PlayerSource source = GetPlayerSource(player);
-				if (!source.guest)
-					slot_rumble[source.slot] = strength;
-#ifdef __SWITCH2__
-				else if (strength != guest_rumble)
-				{
-					nx2GameShareSetGuestRumble((strength & 0xFFFF) / 65535.0f, (strength >> 16) / 65535.0f);
-					guest_rumble = strength;
-				}
-#endif
-			}
+			// Use one routing snapshot for both directions, including after a GameShare role swap.
+			const auto routes = s_pad_ports.GetRoutes(guest_pad);
+			const bool playing = !captured && state == VMState::Running;
+			const bool feed = playing || (captured && !was_captured && VMManager::HasValidVM());
 			for (u32 slot = 0; slot < NUM_LOCAL_PLAYERS; ++slot)
-				PollPadRumble(rumble[slot], s_pads[slot], slot, slot_rumble[slot]);
+			{
+				const u32 player = routes.local[slot];
+				if (feed && player != SwitchInput::NO_PAD)
+				{
+					const auto sample = slot == 0 ?
+						SwitchInput::MergeHandheld(turbo.consumed ? ReadPad(s_pads[0], turbo.consumed) : external,
+							ReadPad(s_handheld, turbo.consumed)) :
+						ReadPad(s_pads[slot]);
+					FeedGamePad(player, sample.buttons, sample.left, sample.right, captured);
+				}
+				const PadState& rumble_pad = (slot == 0 && padIsHandheld(&s_handheld)) ? s_handheld : s_pads[slot];
+				PollPadRumble(rumble[slot], rumble_pad, slot, playing ? s_pad_ports.GetRumble(player) : 0);
+			}
+#ifdef __SWITCH2__
+			if (feed && routes.guest != SwitchInput::NO_PAD)
+				FeedGamePad(routes.guest, guest_held, {guest.stick[0], guest.stick[1]}, {guest.stick[2], guest.stick[3]},
+					captured);
+			const u32 strength = playing ? s_pad_ports.GetRumble(routes.guest) : 0;
+			if (strength != guest_rumble)
+			{
+				nx2GameShareSetGuestRumble((strength & 0xFFFF) / 65535.0f, (strength >> 16) / 65535.0f);
+				guest_rumble = strength;
+			}
+#endif
 			was_captured = captured;
 
 			svcSleepThread(INPUT_POLL_NS);
@@ -790,8 +807,14 @@ namespace
 	void StartInputPolling()
 	{
 		padConfigureInput(NUM_LOCAL_PLAYERS, HidNpadStyleSet_NpadStandard);
-		padInitializeDefault(&s_pads[0]);
-		padInitialize(&s_pads[1], HidNpadIdType_No2);
+		// Let Horizon's controller applet assign individual Joy-Cons horizontally.
+		if (R_FAILED(hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal)))
+			WARNING_LOG("Switch: failed to set horizontal Joy-Con hold type");
+		INFO_LOG("Switch: configured {} physical controller slots (multitap build)", NUM_LOCAL_PLAYERS);
+		// Keep P1 sources separate until each has been normalized in its own orientation.
+		padInitialize(&s_handheld, HidNpadIdType_Handheld);
+		for (u32 player = 0; player < NUM_LOCAL_PLAYERS; ++player)
+			padInitialize(&s_pads[player], static_cast<HidNpadIdType>(HidNpadIdType_No1 + player));
 
 		s_input_stop.store(false, std::memory_order_relaxed);
 		s_input_thread = std::thread(InputPollLoop);
@@ -808,8 +831,15 @@ namespace
 
 void HorizonHost::LoadPadBindings(const SettingsInterface& settings)
 {
+	s_turbo_toggle_mask.store(GetTurboToggleMask(settings.GetStringValue("Switch", "TurboToggle", "None")),
+		std::memory_order_relaxed);
+	u32 connected = 0;
 	for (u32 player = 0; player < NUM_LOCAL_PLAYERS; ++player)
 	{
+		// Pad::LoadConfig has already resolved disabled multitaps and per-game overrides.
+		if (!Pad::HasConnectedPad(player))
+			continue;
+		connected |= 1u << player;
 		const std::string section = Pad::GetConfigSection(player);
 		for (size_t i = 0; i < std::size(SwitchSettings::PAD_BINDINGS); ++i)
 		{
@@ -832,14 +862,13 @@ void HorizonHost::LoadPadBindings(const SettingsInterface& settings)
 			s_pad_buttons[player][i].store(SWITCH_BUTTONS[button - std::begin(SwitchSettings::C_npad)], std::memory_order_relaxed);
 		}
 	}
+	s_pad_ports.SetConnected(connected);
 }
 
 void HorizonHost::SetPadVibration(unsigned player, float low, float high)
 {
-	if (player >= s_pad_vibration.size())
-		return;
 	const auto strength = [](float value) { return static_cast<u32>(std::lround(std::clamp(value, 0.0f, 1.0f) * 65535.0f)); };
-	s_pad_vibration[player].store(strength(low) | (strength(high) << 16), std::memory_order_relaxed);
+	s_pad_ports.SetRumble(player, strength(low) | (strength(high) << 16));
 }
 
 void Host::CommitBaseSettingChanges()
