@@ -6,7 +6,7 @@
       "name": "画面",
       "sections": [
         {
-          "title": "Vulkan · 下次启动生效",
+          "title": "显示",
           "options": [
             {
               "key": "Resolution",
@@ -45,6 +45,141 @@
               ]
             },
             {
+              "key": "AspectRatio",
+              "label": "画面比例",
+              "type": "enum",
+              "default": "Auto 4:3/3:2",
+              "choices": [
+                {
+                  "value": "Auto 4:3/3:2",
+                  "label": "自动"
+                },
+                {
+                  "value": "4:3",
+                  "label": "4:3"
+                },
+                {
+                  "value": "16:9",
+                  "label": "16:9"
+                },
+                {
+                  "value": "Stretch",
+                  "label": "铺满屏幕"
+                }
+              ]
+            },
+            {
+              "key": "Widescreen",
+              "label": "宽屏补丁",
+              "type": "enum",
+              "default": "0",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "关闭"
+                },
+                {
+                  "value": "1",
+                  "label": "开启"
+                }
+              ],
+              "description": "仅对有对应补丁的游戏生效。"
+            }
+          ]
+        },
+        {
+          "title": "画面增强",
+          "options": [
+            {
+              "key": "MakoScaler",
+              "label": "MAKO 缩放",
+              "type": "enum",
+              "default": "0",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "关闭"
+                },
+                {
+                  "value": "1",
+                  "label": "开启"
+                }
+              ]
+            },
+            {
+              "key": "MakoScalerSharpness",
+              "label": "缩放锐度",
+              "type": "enum",
+              "default": "50",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "0%"
+                },
+                {
+                  "value": "10",
+                  "label": "10%"
+                },
+                {
+                  "value": "20",
+                  "label": "20%"
+                },
+                {
+                  "value": "30",
+                  "label": "30%"
+                },
+                {
+                  "value": "40",
+                  "label": "40%"
+                },
+                {
+                  "value": "50",
+                  "label": "50%"
+                },
+                {
+                  "value": "60",
+                  "label": "60%"
+                },
+                {
+                  "value": "70",
+                  "label": "70%"
+                },
+                {
+                  "value": "80",
+                  "label": "80%"
+                },
+                {
+                  "value": "90",
+                  "label": "90%"
+                },
+                {
+                  "value": "100",
+                  "label": "100%"
+                }
+              ]
+            },
+            {
+              "key": "MakoSMAA",
+              "label": "SMAA 抗锯齿",
+              "type": "enum",
+              "default": "0",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "关闭"
+                },
+                {
+                  "value": "1",
+                  "label": "开启"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "补帧",
+          "options": [
+            {
               "key": "LSFG",
               "label": "LSFG 补帧",
               "type": "enum",
@@ -59,7 +194,259 @@
                   "label": "开启"
                 }
               ],
-              "description": "需要共享补帧组件。"
+              "description": "需要共享补帧组件，开关在下次启动游戏时生效。"
+            },
+            {
+              "key": "FrameGenerationMode",
+              "label": "补帧模式",
+              "type": "enum",
+              "default": "adaptive",
+              "choices": [
+                {
+                  "value": "adaptive",
+                  "label": "自适应"
+                },
+                {
+                  "value": "fixed",
+                  "label": "固定倍率"
+                }
+              ]
+            },
+            {
+              "key": "FrameGenerationMultiplier",
+              "label": "固定倍率",
+              "type": "enum",
+              "default": "2",
+              "choices": [
+                {
+                  "value": "2",
+                  "label": "2×"
+                },
+                {
+                  "value": "3",
+                  "label": "3×"
+                },
+                {
+                  "value": "4",
+                  "label": "4×"
+                }
+              ]
+            },
+            {
+              "key": "FrameGenerationTargetFps",
+              "label": "自适应目标帧率",
+              "type": "enum",
+              "default": "0",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "自动"
+                },
+                {
+                  "value": "60",
+                  "label": "60 FPS"
+                }
+              ]
+            },
+            {
+              "key": "FrameGenerationFlowScale",
+              "label": "光流分辨率",
+              "type": "enum",
+              "default": "0.25",
+              "choices": [
+                {
+                  "value": "0.25",
+                  "label": "四分之一"
+                },
+                {
+                  "value": "0.5",
+                  "label": "一半"
+                },
+                {
+                  "value": "1",
+                  "label": "完整"
+                }
+              ]
+            },
+            {
+              "key": "FrameGenerationPerformance",
+              "label": "性能优先",
+              "type": "enum",
+              "default": "1",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "关闭"
+                },
+                {
+                  "value": "1",
+                  "label": "开启"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "模拟",
+      "sections": [
+        {
+          "title": "游戏",
+          "options": [
+            {
+              "key": "AsyncState",
+              "label": "后台压缩即时存档",
+              "type": "enum",
+              "default": "0",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "关闭"
+                },
+                {
+                  "value": "1",
+                  "label": "开启"
+                }
+              ],
+              "description": "减少存档时的停顿，压缩期间需要额外内存。"
+            },
+            {
+              "key": "TurboToggle",
+              "label": "快进开关",
+              "type": "enum",
+              "default": "None",
+              "choices": [
+                {
+                  "value": "None",
+                  "label": "关闭"
+                },
+                {
+                  "value": "StickR",
+                  "label": "按下右摇杆"
+                },
+                {
+                  "value": "StickL",
+                  "label": "按下左摇杆"
+                },
+                {
+                  "value": "ZL+ZR+StickR",
+                  "label": "ZL + ZR + 按下右摇杆"
+                }
+              ]
+            },
+            {
+              "key": "MultitapPort1",
+              "label": "端口 1 多人分接器",
+              "type": "enum",
+              "default": "0",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "关闭"
+                },
+                {
+                  "value": "1",
+                  "label": "开启"
+                }
+              ]
+            },
+            {
+              "key": "MultitapPort2",
+              "label": "端口 2 多人分接器",
+              "type": "enum",
+              "default": "0",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "关闭"
+                },
+                {
+                  "value": "1",
+                  "label": "开启"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "下次启动游戏时生效",
+          "options": [
+            {
+              "key": "FastBoot",
+              "label": "快速启动",
+              "type": "enum",
+              "default": "1",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "关闭"
+                },
+                {
+                  "value": "1",
+                  "label": "开启"
+                }
+              ]
+            },
+            {
+              "key": "GSSplitChoice",
+              "label": "GS 多线程",
+              "type": "enum",
+              "default": "0",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "自动"
+                },
+                {
+                  "value": "1",
+                  "label": "开启"
+                },
+                {
+                  "value": "2",
+                  "label": "关闭"
+                }
+              ]
+            },
+            {
+              "key": "VU1ThreadChoice",
+              "label": "VU1 多线程",
+              "type": "enum",
+              "default": "0",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "自动"
+                },
+                {
+                  "value": "1",
+                  "label": "开启"
+                },
+                {
+                  "value": "2",
+                  "label": "关闭"
+                }
+              ]
+            },
+            {
+              "key": "IOPThreadChoice",
+              "label": "IOP 线程",
+              "type": "enum",
+              "default": "0",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "自动"
+                },
+                {
+                  "value": "1",
+                  "label": "开启"
+                },
+                {
+                  "value": "2",
+                  "label": "关闭"
+                }
+              ]
             }
           ]
         }

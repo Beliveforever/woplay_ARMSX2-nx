@@ -394,9 +394,17 @@ void Host::OnVMResumed()
 {
 }
 
+// OnGameChanged runs with the VM information lock held. Defer slot/patch queries.
+static std::atomic_bool s_game_changed{false};
+bool HorizonHost::TakeGameChange()
+{
+	return s_game_changed.exchange(false);
+}
+
 void Host::OnGameChanged(const std::string& title, const std::string& elf_override, const std::string& disc_path,
 	const std::string& disc_serial, u32 disc_crc, u32 current_crc)
 {
+	s_game_changed.store(!disc_path.empty() || !elf_override.empty() || !disc_serial.empty());
 	INFO_LOG("Host: game changed - title='{}' serial='{}' crc={:08X}", title, disc_serial, current_crc);
 }
 

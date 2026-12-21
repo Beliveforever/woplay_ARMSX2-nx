@@ -21,6 +21,7 @@
 #include "pcsx2/INISettingsInterface.h"
 #include "pcsx2/ImGui/SwitchQuickMenu.h"
 #ifndef __SWITCH2__
+#include "switch/lsfg/SwitchLSFG.h"
 void WoPlayPS2Action(int, int);
 #endif
 #include "switch/SwitchSettings.h"
@@ -216,6 +217,62 @@ namespace
 		return entries;
 	}
 
+#ifndef __SWITCH2__
+	void ApplyWoPlaySettings(bool boot)
+	{
+		auto& si = *s_settings_interface;
+		const auto enabled = [](const char* key, const char* fallback = "0") {
+			return std::string_view(wo_option(key, fallback)) == "1";
+		};
+		if (boot)
+		{
+			si.SetStringValue("Folders", "Bios", "sdmc:/WoPlay/system/ps2");
+			si.SetStringValue("Folders", "MemoryCards", wo_save_dir());
+			si.SetStringValue("Folders", "Savestates", wo_state_dir());
+			si.SetStringValue("Folders", "Cheats", wo_cheat_dir());
+			si.SetBoolValue("EmuCore", "EnableCheats", true);
+			si.SetBoolValue("EmuCore", "EnableFastBoot", enabled("FastBoot", "1"));
+			si.SetIntValue("EmuCore/GS", "Renderer", static_cast<int>(GSRendererType::VK));
+			si.SetBoolValue("Switch", "FrameGeneration", enabled("LSFG"));
+			si.SetStringValue("EmuCore/GS", "GSSplitChoice", wo_option("GSSplitChoice", "0"));
+			for (const char* key : {"VU1ThreadChoice", "IOPThreadChoice"})
+				si.SetStringValue("EmuCore/Speedhacks", key, wo_option(key, "0"));
+		}
+		si.SetFloatValue("EmuCore/GS", "upscale_multiplier", std::clamp(std::atoi(wo_option("Resolution", "1")), 1, 3));
+		si.SetBoolValue("EmuCore/GS", "OsdShowFPS", enabled("ShowFPS"));
+		si.SetStringValue("EmuCore/GS", "AspectRatio", wo_option("AspectRatio", "Auto 4:3/3:2"));
+		si.SetBoolValue("EmuCore", "EnableWideScreenPatches", enabled("Widescreen"));
+		si.SetStringValue("Switch", "FrameGenerationMode", wo_option("FrameGenerationMode", "adaptive"));
+		si.SetStringValue("Switch", "FrameGenerationMultiplier", wo_option("FrameGenerationMultiplier", "2"));
+		si.SetStringValue("Switch", "FrameGenerationTargetFps", wo_option("FrameGenerationTargetFps", "0"));
+		si.SetStringValue("Switch", "FrameGenerationFlowScale", wo_option("FrameGenerationFlowScale", "0.25"));
+		si.SetBoolValue("Switch", "FrameGenerationPerformance", enabled("FrameGenerationPerformance", "1"));
+		si.SetBoolValue("Switch", "MakoScaler", enabled("MakoScaler"));
+		si.SetStringValue("Switch", "MakoScalerSharpness", wo_option("MakoScalerSharpness", "50"));
+		si.SetBoolValue("Switch", "MakoSMAA", enabled("MakoSMAA"));
+		si.SetStringValue("Switch", "TurboToggle", wo_option("TurboToggle", "None"));
+		for (const char* key : {"MultitapPort1", "MultitapPort2"})
+			si.SetBoolValue("Pad", key, enabled(key));
+		for (u32 i = 2; i < NUM_LOCAL_PLAYERS; ++i)
+		{
+			const bool connected = enabled(i <= 4 ? "MultitapPort1" : "MultitapPort2");
+			si.SetStringValue(Pad::GetConfigSection(i).c_str(), "Type", connected ? "DualShock2" : "None");
+		}
+	}
+
+	void ReloadWoPlaySettings()
+	{
+		if (!VMManager::HasValidVM())
+			return;
+		{
+			auto lock = Host::GetSettingsLock();
+			ApplyWoPlaySettings(false);
+		}
+		VMManager::ApplySettings();
+		SwitchLSFG_ReloadRuntimeSettings();
+	}
+#endif
+
 	bool InitializeSettings()
 	{
 		s_settings_interface = std::make_unique<INISettingsInterface>(SETTINGS_PATH);
@@ -262,16 +319,7 @@ namespace
 #ifndef __SWITCH2__
 		if (wo_nx_active())
 		{
-			auto& si = *s_settings_interface;
-			si.SetStringValue("Folders", "Bios", "sdmc:/WoPlay/system/ps2");
-			si.SetStringValue("Folders", "MemoryCards", wo_save_dir());
-			si.SetStringValue("Folders", "Savestates", wo_state_dir());
-			si.SetStringValue("Folders", "Cheats", wo_cheat_dir());
-			si.SetBoolValue("EmuCore", "EnableCheats", true);
-			si.SetIntValue("EmuCore/GS", "Renderer", static_cast<int>(GSRendererType::VK));
-			si.SetFloatValue("EmuCore/GS", "upscale_multiplier", std::clamp(std::atoi(wo_option("Resolution", "1")), 1, 3));
-			si.SetBoolValue("EmuCore/GS", "OsdShowFPS", std::string_view(wo_option("ShowFPS", "0")) == "1");
-			si.SetBoolValue("Switch", "FrameGeneration", std::string_view(wo_option("LSFG", "0")) == "1");
+			ApplyWoPlaySettings(true);
 		}
 #endif
 		if (!s_settings_interface->Save(&error))
@@ -742,6 +790,10 @@ namespace
 #ifndef __SWITCH2__
 			if (wo_nx_active())
 			{
+				if (wo_nx_take_settings_changed())
+					Host::RunOnCPUThread(ReloadWoPlaySettings);
+				if (HorizonHost::TakeGameChange())
+					Host::RunOnCPUThread([]() { WoPlayPS2Action(WoNone, 0); });
 				int slot = 0;
 				const int action = wo_nx_action(&slot);
 				if (action)
@@ -1031,10 +1083,6 @@ int main(int argc, char* argv[])
 	}
 
 	HorizonException::Breadcrumb("starting input polling");
-#ifndef __SWITCH2__
-	if (wo_nx_active() && VMManager::HasValidVM())
-		WoPlayPS2Action(WoNone, 0);
-#endif
 	StartInputPolling();
 
 	HorizonException::Breadcrumb("entering main loop");

@@ -14,6 +14,7 @@ namespace HorizonHost
 {
 	void SetCPUThread();
 	bool IsCPUThread();
+	bool TakeGameChange();
 
 	void RequestExit();
 	bool IsExitRequested();

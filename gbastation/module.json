@@ -27,6 +27,16 @@
   "displayPresetOptions": [
     "Resolution",
     "ShowFPS",
-    "LSFG"
+    "AspectRatio",
+    "Widescreen",
+    "MakoScaler",
+    "MakoScalerSharpness",
+    "MakoSMAA",
+    "LSFG",
+    "FrameGenerationMode",
+    "FrameGenerationMultiplier",
+    "FrameGenerationTargetFps",
+    "FrameGenerationFlowScale",
+    "FrameGenerationPerformance"
   ]
 }
