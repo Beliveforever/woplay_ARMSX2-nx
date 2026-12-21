@@ -1,5 +1,5 @@
 #if defined(__SWITCH__) && !defined(__SWITCH2__)
-#include "../../../GBAStationEX/tools/cores/native/nx_module.h"
+#include "../../woplay-sdk/tools/cores/native/nx_module.h"
 #endif
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // Copyright(c) 2026: PalindromicBreadLoaf (palindromicbreadloaf@tuta.com)

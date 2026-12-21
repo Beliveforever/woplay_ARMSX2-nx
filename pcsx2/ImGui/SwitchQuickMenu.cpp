@@ -1,5 +1,5 @@
 #if defined(__SWITCH__) && !defined(__SWITCH2__)
-#include "../../../GBAStationEX/tools/cores/native/nx_module.h"
+#include "../../woplay-sdk/tools/cores/native/nx_module.h"
 #endif
 // SPDX-License-Identifier: GPL-3.0+
 

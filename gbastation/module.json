@@ -2,7 +2,7 @@
   "id": "armsx2",
   "name": "ARMSX2",
   "nro": "armsx2.nro",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "settings": "../../config/cores/armsx2/settings.json",
   "system_dir": "armsx2",
   "systems": [

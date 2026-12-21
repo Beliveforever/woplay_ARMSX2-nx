@@ -53,7 +53,7 @@ target_link_libraries(yadokari PRIVATE
 )
 target_link_libraries(yadokari PRIVATE smb2)
 if(NOT NINTENDO_SWITCH2)
-    include("${CMAKE_SOURCE_DIR}/../GBAStationEX/tools/cores/native/nx_module.cmake")
+    include("${CMAKE_SOURCE_DIR}/woplay-sdk/tools/cores/native/nx_module.cmake")
     woplay_switch_module(yadokari)
 endif()
 if(NOT NINTENDO_SWITCH2)
