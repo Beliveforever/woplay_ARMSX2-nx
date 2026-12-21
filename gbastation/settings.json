@@ -310,62 +310,6 @@
                 }
               ],
               "description": "减少存档时的停顿，压缩期间需要额外内存。"
-            },
-            {
-              "key": "TurboToggle",
-              "label": "快进开关",
-              "type": "enum",
-              "default": "None",
-              "choices": [
-                {
-                  "value": "None",
-                  "label": "关闭"
-                },
-                {
-                  "value": "StickR",
-                  "label": "按下右摇杆"
-                },
-                {
-                  "value": "StickL",
-                  "label": "按下左摇杆"
-                },
-                {
-                  "value": "ZL+ZR+StickR",
-                  "label": "ZL + ZR + 按下右摇杆"
-                }
-              ]
-            },
-            {
-              "key": "MultitapPort1",
-              "label": "端口 1 多人分接器",
-              "type": "enum",
-              "default": "0",
-              "choices": [
-                {
-                  "value": "0",
-                  "label": "关闭"
-                },
-                {
-                  "value": "1",
-                  "label": "开启"
-                }
-              ]
-            },
-            {
-              "key": "MultitapPort2",
-              "label": "端口 2 多人分接器",
-              "type": "enum",
-              "default": "0",
-              "choices": [
-                {
-                  "value": "0",
-                  "label": "关闭"
-                },
-                {
-                  "value": "1",
-                  "label": "开启"
-                }
-              ]
             }
           ]
         },
@@ -563,7 +507,13 @@
               "key": "Hotkeys/OpenPauseMenu",
               "label": "暂停菜单",
               "type": "binding",
-              "default": "StickL+StickR"
+              "default": "ZL+ZR"
+            },
+            {
+              "key": "TurboToggle",
+              "label": "切换快进",
+              "type": "binding",
+              "default": "None"
             },
             {
               "key": "Hotkeys/SaveSelectedSaveState",
@@ -629,6 +579,43 @@
               "label": "右摇杆右",
               "type": "binding",
               "default": "RStickRight"
+            }
+          ]
+        },
+        {
+          "title": "多手柄",
+          "options": [
+            {
+              "key": "MultitapPort1",
+              "label": "端口 1 多手柄扩展器",
+              "type": "enum",
+              "default": "0",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "关闭"
+                },
+                {
+                  "value": "1",
+                  "label": "开启"
+                }
+              ]
+            },
+            {
+              "key": "MultitapPort2",
+              "label": "端口 2 多手柄扩展器",
+              "type": "enum",
+              "default": "0",
+              "choices": [
+                {
+                  "value": "0",
+                  "label": "关闭"
+                },
+                {
+                  "value": "1",
+                  "label": "开启"
+                }
+              ]
             }
           ]
         }

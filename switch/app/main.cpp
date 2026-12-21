@@ -250,7 +250,6 @@ namespace
 		si.SetBoolValue("Switch", "MakoScaler", enabled("MakoScaler"));
 		si.SetStringValue("Switch", "MakoScalerSharpness", wo_option("MakoScalerSharpness", "50"));
 		si.SetBoolValue("Switch", "MakoSMAA", enabled("MakoSMAA"));
-		si.SetStringValue("Switch", "TurboToggle", wo_option("TurboToggle", "None"));
 		for (const char* key : {"MultitapPort1", "MultitapPort2"})
 			si.SetBoolValue("Pad", key, enabled(key));
 		for (u32 i = 2; i < NUM_LOCAL_PLAYERS; ++i)
@@ -718,16 +717,16 @@ namespace
 		Pad::SetControllerState(player, static_cast<u32>(down), y < 0.0f ? -y : 0.0f);
 	}
 
-	void FeedGamePad(u32 player, u64 held, HidAnalogStickState left, HidAnalogStickState right, bool captured = false)
+	void FeedGamePad(u32 player, u64 held, HidAnalogStickState left, HidAnalogStickState right, bool captured = false, u32 slot = 0)
 	{
 #ifndef __SWITCH2__
-		if (wo_nx_active() && player == 0 && !captured)
+		if (wo_nx_active() && !captured)
 		{
 			const auto l = left;
 			const auto r = right;
-			wo_nx_stick(0, held, l.x, l.y, r.x, r.y, &left.x, &left.y);
-			wo_nx_stick(1, held, l.x, l.y, r.x, r.y, &right.x, &right.y);
-			held = wo_nx_buttons(held);
+			wo_nx_player_stick(slot, 0, held, l.x, l.y, r.x, r.y, &left.x, &left.y);
+			wo_nx_player_stick(slot, 1, held, l.x, l.y, r.x, r.y, &right.x, &right.y);
+			held = wo_nx_player_buttons(slot, held);
 		}
 #endif
 		if (captured)
@@ -823,7 +822,20 @@ namespace
 				turbo = {};
 			// Match and consume physical hotkeys before a single right Joy-Con maps R3 to L3.
 			const u64 raw = padGetButtons(&s_pads[0]) | padGetButtons(&s_handheld);
-			const bool turbo_pressed = turbo.Update(raw, s_turbo_toggle_mask.load(std::memory_order_relaxed));
+			bool turbo_pressed;
+#ifndef __SWITCH2__
+			if (wo_nx_active())
+			{
+				if (!(raw & turbo.consumed))
+					turbo.consumed = 0;
+				const u64 chord = wo_nx_turbo_mask(raw);
+				turbo_pressed = chord && !turbo.consumed;
+				if (turbo_pressed)
+					turbo.consumed = chord;
+			}
+			else
+#endif
+				turbo_pressed = turbo.Update(raw, s_turbo_toggle_mask.load(std::memory_order_relaxed));
 			if (turbo_pressed && !style_changed && !captured && !was_captured && state == VMState::Running)
 			{
 				Host::RunOnCPUThread([]() {
@@ -845,7 +857,7 @@ namespace
 						SwitchInput::MergeHandheld(turbo.consumed ? ReadPad(s_pads[0], turbo.consumed) : external,
 							ReadPad(s_handheld, turbo.consumed)) :
 						ReadPad(s_pads[slot]);
-					FeedGamePad(player, sample.buttons, sample.left, sample.right, captured);
+					FeedGamePad(player, sample.buttons, sample.left, sample.right, captured, slot);
 				}
 				const PadState& rumble_pad = (slot == 0 && padIsHandheld(&s_handheld)) ? s_handheld : s_pads[slot];
 				PollPadRumble(rumble[slot], rumble_pad, slot, playing ? s_pad_ports.GetRumble(player) : 0);
@@ -917,7 +929,7 @@ void HorizonHost::LoadPadBindings(const SettingsInterface& settings)
 			const std::string key(path.substr(path.rfind('/') + 1));
 			// WoPlay has already resolved the user's binding into a virtual pad.
 #ifndef __SWITCH2__
-			const bool mapped = wo_nx_active() && player == 0;
+			const bool mapped = wo_nx_active();
 #else
 			const bool mapped = false;
 #endif
