@@ -55,6 +55,12 @@ target_link_libraries(yadokari PRIVATE smb2)
 if(NOT NINTENDO_SWITCH2)
     include("${CMAKE_SOURCE_DIR}/woplay-sdk/tools/cores/native/nx_module.cmake")
     woplay_switch_module(yadokari)
+    option(WOPLAY_EDEN_COPY_ENGINE "Use the NVK copy engine for Eden texture transfers" OFF)
+    if(WOPLAY_EDEN_COPY_ENGINE)
+        target_link_options(yadokari PRIVATE
+            -Wl,--defsym=nvk_CmdCopyMemoryToImageKHR=nvk_cmd_copy_memory_to_image_ce
+            -Wl,--defsym=nvk_CmdCopyImageToMemoryKHR=nvk_cmd_copy_image_to_memory_ce)
+    endif()
 endif()
 if(NOT NINTENDO_SWITCH2)
 	target_link_libraries(yadokari PRIVATE libusbhsfs "${USBHSFS_NTFS_3G}")

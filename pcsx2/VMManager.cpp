@@ -3009,7 +3009,12 @@ void VMManager::ZipSaveState(std::unique_ptr<ArchiveEntryList> elist,
 
 #if defined(__SWITCH__) && !defined(__SWITCH2__)
 	if (slot_for_message > 0 && wo_nx_active())
+	{
 		wo_nx_state_saved(slot_for_message, filename);
+		Host::AddKeyedOSDMessage(fmt::format("SaveStateSlot{}", slot_for_message),
+			fmt::format("已保存即时存档  ·  档位 {}", slot_for_message));
+		return;
+	}
 #endif
 	if (slot_for_message >= 0 && VMManager::HasValidVM())
 	{
@@ -3151,6 +3156,13 @@ bool VMManager::LoadStateFromSlot(s32 slot, bool backup, Error* error)
 	if (!DoLoadState(filename.c_str(), error))
 		return false;
 
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+	if (wo_nx_active())
+	{
+		Host::AddKeyedOSDMessage("LoadStateFromSlot",fmt::format("已读取即时存档  ·  档位 {}",slot));
+		return true;
+	}
+#endif
 	if (backup)
 	{
 		Host::AddIconOSDMessage("LoadStateFromSlot", ICON_FA_FOLDER_OPEN,
@@ -3197,8 +3209,13 @@ void VMManager::SaveStateToSlot(s32 slot, bool zip_on_thread, std::function<void
 	}
 
 	// if it takes more than a minute.. well.. wtf.
-	Host::AddIconOSDMessage(fmt::format("SaveStateSlot{}", slot), ICON_FA_FLOPPY_DISK,
-		fmt::format(TRANSLATE_FS("VMManager", "Saving state to slot {}..."), slot), 60.0f);
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+	if (wo_nx_active())
+		Host::AddKeyedOSDMessage(fmt::format("SaveStateSlot{}",slot),fmt::format("正在保存  ·  档位 {}",slot),60.0f);
+	else
+#endif
+		Host::AddIconOSDMessage(fmt::format("SaveStateSlot{}", slot), ICON_FA_FLOPPY_DISK,
+			fmt::format(TRANSLATE_FS("VMManager", "Saving state to slot {}..."), slot), 60.0f);
 
 	auto callback = [error_callback = std::move(error_callback), slot](const std::string& error) {
 		Host::RemoveKeyedOSDMessage(fmt::format("SaveStateSlot{}", slot));
@@ -4696,8 +4713,13 @@ void VMManager::WarnAboutUnsafeSettings()
 
 	std::string messages;
 	auto append = [&messages](const char* icon, const std::string_view msg) {
-		messages += icon;
-		messages += ' ';
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+		if (!wo_nx_active())
+#endif
+		{
+			messages += icon;
+			messages += ' ';
+		}
 		messages += msg;
 		messages += '\n';
 	};
@@ -4807,8 +4829,8 @@ void VMManager::WarnAboutUnsafeSettings()
 			append(ICON_FA_TV,
 				TRANSLATE_SV("VMManager", "Integer scaling is enabled. This may shrink the image."));
 		}
-#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
-		// iOS always renders with Metal; "Automatic" is not a meaningful choice
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE) && !defined(__SWITCH__)
+		// Switch uses a fixed renderer. iOS always renders with Metal; "Automatic" is not a meaningful choice
 		// there, so this desktop-only warning is a false positive and is omitted.
 		static bool render_change_warn = false;
 		if (EmuConfig.GS.Renderer != GSRendererType::Auto && EmuConfig.GS.Renderer != GSRendererType::SW && !render_change_warn)
@@ -4933,7 +4955,21 @@ void VMManager::WarnAboutUnsafeSettings()
 			TRANSLATE_SV("VMManager", "INTC Spin Detection is not enabled, this may reduce performance."));
 	}
 	if (!EmuConfig.Cpu.Recompiler.EnableFastmem)
-		append(ICON_FA_CIRCLE_EXCLAMATION, TRANSLATE_SV("VMManager", "Fastmem is not enabled, this will reduce performance."));
+	{
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+		// A failed Fastmem reservation persists for this process. Do not repeat
+		// the same startup warning after every pause-menu settings reload.
+		static bool reported = false;
+		if (wo_nx_active())
+		{
+			if (!reported)
+				append("", "快速内存不可用，运行速度可能降低");
+			reported = true;
+		}
+		else
+#endif
+			append(ICON_FA_CIRCLE_EXCLAMATION, TRANSLATE_SV("VMManager", "Fastmem is not enabled, this will reduce performance."));
+	}
 	if (!EmuConfig.Speedhacks.vu1Instant)
 	{
 		append(ICON_FA_CIRCLE_EXCLAMATION,

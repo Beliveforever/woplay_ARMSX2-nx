@@ -1012,7 +1012,7 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
 		"Display aspect ratio. 16:9 is intended for games with widescreen patches or native widescreen modes.",
 		nullptr, "video",
 		{{"Auto 4:3/3:2", "Auto (4:3 / 3:2 progressive)"}, {"4:3", nullptr}, {"16:9", nullptr},
-			{"Stretch", nullptr}, {nullptr, nullptr}}, "Auto 4:3/3:2"},
+			{"Stretch", nullptr}, {"custom", "Custom"}, {nullptr, nullptr}}, "Auto 4:3/3:2"},
 	{"armsx2_deinterlacing", "Deinterlacing", "Deinterlacing",
 		"How interlaced (480i/576i) output is turned into a full frame. Automatic picks per game; "
 		"Bob is fast, Adaptive is highest quality; Off shows the raw field.",
@@ -1146,7 +1146,7 @@ static struct retro_variable kCoreVariables[] = {
 	{"armsx2_renderer", "GS renderer (restart); Software"},
 #endif
 	{"armsx2_upscale", "Internal resolution; 1x|2x|3x|4x"},
-	{"armsx2_aspect_ratio", "Aspect ratio; Auto 4:3/3:2|4:3|16:9|Stretch"},
+	{"armsx2_aspect_ratio", "Aspect ratio; Auto 4:3/3:2|4:3|16:9|Stretch|custom"},
 	{"armsx2_deinterlacing", "Deinterlacing; Automatic|Off|Weave TFF|Weave BFF|Bob TFF|Bob BFF|Blend TFF|Blend BFF|Adaptive TFF|Adaptive BFF"},
 	{"armsx2_no_interlacing_patches", "No-interlacing patches (restart); disabled|enabled"},
 	{"armsx2_widescreen_patches", "Widescreen patches (restart); disabled|enabled"},
@@ -1361,7 +1361,7 @@ static void ApplyCoreOptions(bool startup)
 		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
 		{
 			// Option values match Pcsx2Config::GSOptions::AspectRatioNames.
-			s_base_settings->SetStringValue("EmuCore/GS", "AspectRatio", var.value);
+			s_base_settings->SetStringValue("EmuCore/GS", "AspectRatio", std::strcmp(var.value, "custom") == 0 ? "16:9" : var.value);
 		}
 
 		var = {"armsx2_deinterlacing", nullptr};
@@ -2603,6 +2603,35 @@ RETRO_API size_t retro_serialize_size(void)
 }
 
 #ifdef _WIN32
+// The editor needs the game image before the bezel, HUD and custom viewport.
+// retro_run is suspended in the menu, so let the GS thread consume this request.
+extern "C" __declspec(dllexport) void wo_ps2_layout_image(void* target,
+	void (*receive)(void*, unsigned, unsigned, const u8*))
+{
+#ifdef ENABLE_VULKAN
+	VKLibretro::SetPacing(false);
+#endif
+#ifdef ENABLE_OPENGL
+	GLLibretro::SetPacing(false);
+#endif
+	u32 width = 0, height = 0;
+	std::vector<u32> pixels;
+	Host::RunOnCPUThread([&]() {
+		if (VMManager::HasValidVM())
+			MTGS::SaveMemorySnapshot(960, 540, false, true, &width, &height, &pixels);
+	}, true);
+#ifdef ENABLE_VULKAN
+	if (LibretroCore::s_context_ready.load(std::memory_order_acquire))
+		VKLibretro::SetPacing(true);
+#endif
+#ifdef ENABLE_OPENGL
+	if (GLLibretro::Active && LibretroCore::s_context_ready.load(std::memory_order_acquire))
+		GLLibretro::SetPacing(true);
+#endif
+	if (!pixels.empty())
+		receive(target, width, height, reinterpret_cast<const u8*>(pixels.data()));
+}
+
 static std::vector<u8> s_state_preview;
 extern "C" __declspec(dllexport) const u8* woplay_state_preview(size_t* size)
 {

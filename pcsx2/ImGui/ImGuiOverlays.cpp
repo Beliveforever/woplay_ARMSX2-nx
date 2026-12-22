@@ -22,6 +22,7 @@
 #include "ImGui/ImGuiAnimated.h"
 #include "ImGui/ImGuiFullscreen.h"
 #include "ImGui/ImGuiManager.h"
+#include "WoPlayHud.h"
 #include "ImGui/ImGuiOverlays.h"
 #include "Input/InputManager.h"
 #include "IopThread/IopThreadVm.h"
@@ -2210,10 +2211,12 @@ void ImGuiManager::RenderOverlays()
 	const float bottom_margin = base_margin + inset_bottom;
 	float position_y = base_margin + inset_top;
 
-	DrawIndicatorsOverlay(position_y, scale, margin, spacing);
+	const bool woplay = PlayHUD::Active();
+	if (!woplay)
+		DrawIndicatorsOverlay(position_y, scale, margin, spacing);
 	DrawInputRecordingOverlay(position_y, scale, margin, spacing);
 	DrawTextureReplacementsOverlay(position_y, scale, margin, spacing);
-	if (GSConfig.OsdPerformancePos != OsdOverlayPos::None)
+	if (!woplay && GSConfig.OsdPerformancePos != OsdOverlayPos::None)
 		DrawPerformanceOverlay(position_y, scale, margin, bottom_margin, spacing);
 	DrawSettingsOverlay(scale, margin, bottom_margin, spacing);
 	DrawShaderCompileIndicator(scale, margin, bottom_margin, spacing);

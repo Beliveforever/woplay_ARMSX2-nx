@@ -5634,6 +5634,13 @@ void GSDeviceVK::DoStretchRect(GSTexture* sTex, const GSVector4& sRect, const GS
 void GSDeviceVK::PresentRect(GSTexture* sTex, const GSVector4& sRect, GSTexture* dTex, const GSVector4& dRect,
 	PresentShader shader, float shaderTime, Filter filter)
 {
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+	if (!dTex && sTex == m_current && wo_nx_active())
+	{
+		auto* source = static_cast<GSTextureVK*>(sTex);
+		wo_nx_preview((unsigned long long)source->GetImage(), source->GetVkFormat(), &sRect.x);
+	}
+#endif
 #ifdef WOPLAY_PS2_PRESENT
 	if (!dTex && WoPresenter().enabled && sTex == m_current)
 	{

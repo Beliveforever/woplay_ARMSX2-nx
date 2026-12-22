@@ -241,7 +241,8 @@ namespace
 		si.SetFloatValue("EmuCore/GS", "upscale_multiplier", std::clamp(std::atoi(wo_option("Resolution", "1")), 1, 3));
 		si.SetBoolValue("EmuCore/GS", "LoadTextureReplacements", enabled("LoadTextureReplacements"));
 		si.SetBoolValue("EmuCore/GS", "OsdShowFPS", enabled("ShowFPS"));
-		si.SetStringValue("EmuCore/GS", "AspectRatio", wo_option("AspectRatio", "Auto 4:3/3:2"));
+		const char* aspect = wo_option("AspectRatio", "Auto 4:3/3:2");
+		si.SetStringValue("EmuCore/GS", "AspectRatio", std::string_view(aspect) == "custom" ? "Stretch" : aspect);
 		si.SetBoolValue("EmuCore", "EnableWideScreenPatches", enabled("Widescreen"));
 		si.SetStringValue("Switch", "FrameGenerationMode", wo_option("FrameGenerationMode", "adaptive"));
 		si.SetStringValue("Switch", "FrameGenerationMultiplier", wo_option("FrameGenerationMultiplier", "2"));

@@ -1242,13 +1242,20 @@ void WoPlayPS2Action(int action, int slot)
 		if (action == WoSave)
 		{
 			const bool async = std::string_view(wo_option("AsyncState", "0")) == "1";
-			VMManager::SaveStateToSlot(slot, async, [](const std::string& e) { woplay_core_log(4, "state", e.c_str()); });
+			VMManager::SaveStateToSlot(slot, async, [slot](const std::string& e) {
+				Host::AddKeyedOSDMessage("WoPlayStateError", fmt::format("保存失败  ·  档位 {}",slot));
+				woplay_core_log(4, "state", e.c_str());
+			});
 		}
 		else
 		{
 			Error error;
 			if (!VMManager::LoadStateFromSlot(slot, false, &error))
+			{
+				const bool missing=!VMManager::HasSaveStateInSlot(VMManager::GetDiscSerial().c_str(),VMManager::GetDiscCRC(),slot);
+				Host::AddKeyedOSDMessage("WoPlayStateError", missing ? fmt::format("档位 {} 暂无存档",slot) : fmt::format("读取失败  ·  档位 {}",slot));
 				woplay_core_log(4, "state", error.GetDescription().c_str());
+			}
 		}
 		return;
 	}

@@ -16,6 +16,12 @@
 - Windows 延用 `woplay-slot-N.state`。文件前八字节是 ZIP 有效长度，读档同时支持旧版尾部填充和紧凑格式。两端使用各自的即时档格式。旁边的 `.png` 只用于预览，丢失时仍能读档。
 - 记录器跟随前端高级日志设置。核心日志位于 `WoPlay/Fronter/logs/ps2/armsx2.log`。
 
+## 游戏内显示和布局
+
+- 启动后右下角短暂显示打开菜单的按键。Switch 默认 ZL + ZR，跟随按键设置。Windows 可用 F1。画面页可开启帧率和运行速度显示。快进、即时存档和读档分别显示倍率、操作结果和档位。
+- 在暂停菜单的「画面 → 画面比例」选择「自定义」，打开「设置自定义画面」。拖动游戏画面调整位置，拖动边角缩放，也可以用数值按钮微调。确认后按游戏保存，取消放弃这次编辑。切换回固定比例会保留已保存的位置。无需启用遮罩或着色器。
+- Switch 真机使用默认构建。Eden 若因 NVK 上传指令导致菜单黑屏，可单独构建测试版，运行 `WOPLAY_PACKAGE=build-switch-vulkan/eden-test.zip bash gbastation/build-switch.sh -DWOPLAY_EDEN_COPY_ENGINE=ON`。再次构建真机包时传入 `-DWOPLAY_EDEN_COPY_ENGINE=OFF` 清除 CMake 缓存中的开关。
+
 ## 真机回归
 
 1. 从游戏库和桌面图标分别启动同一游戏，确认原记忆卡进度和即时档可读。

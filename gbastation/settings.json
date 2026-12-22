@@ -46,6 +46,7 @@
             },
             {
               "key": "AspectRatio",
+              "layout_editor": true,
               "label": "画面比例",
               "type": "enum",
               "default": "Auto 4:3/3:2",
@@ -65,8 +66,19 @@
                 {
                   "value": "Stretch",
                   "label": "铺满屏幕"
+                },
+                {
+                  "value": "custom",
+                  "label": "自定义"
                 }
               ]
+            },
+            {
+              "key": "WoPlay/CustomFrame",
+              "type": "string",
+              "label": "自定义画面",
+              "editor_only": true,
+              "default": ""
             },
             {
               "key": "Widescreen",

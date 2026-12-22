@@ -16,6 +16,10 @@
 #endif
 #include "ImGui/ImGuiFullscreen.h"
 #include "ImGui/ImGuiManager.h"
+#include "WoPlayHud.h"
+#ifdef WOPLAY_GAME_HUD
+#include "../../woplay-sdk/tools/cores/native/play_hud.hpp"
+#endif
 #include "ImGui/ImGuiOverlays.h"
 #include "Input/InputManager.h"
 #include "MTGS.h"
@@ -904,6 +908,10 @@ bool ImGuiManager::AddImGuiFonts()
 
 	if (!fail)
 	{
+#ifdef WOPLAY_GAME_HUD
+		if (PlayHUD::Active())
+			WoPlayHud::loadFonts(PlayHUD::Fonts());
+#endif
 		ImGuiFullscreen::SetFont(s_standard_font);
 		return true;
 	}
@@ -992,7 +1000,12 @@ void Host::AddIconOSDMessage(std::string key, const char* icon, const std::strin
 
 	OSDMessage msg = {};
 	msg.key = std::move(key);
-	msg.text = fmt::format("{}  {}", icon, message);
+#ifdef WOPLAY_GAME_HUD
+	if (PlayHUD::Active())
+		msg.text = message;
+	else
+#endif
+		msg.text = fmt::format("{}  {}", icon, message);
 	msg.start_time = current_time;
 	msg.move_time = current_time;
 	msg.duration = duration;
@@ -1135,7 +1148,14 @@ void ImGuiManager::DrawOSDMessages(Common::Timer::Value current_time)
 		}
 
 		++iter;
-
+#ifdef WOPLAY_GAME_HUD
+		if (PlayHUD::Active() && WoPlayHud::text)
+		{
+			WoPlayHud::notice("", msg.text.c_str(), time_passed, msg.duration,
+				msg.key == "WoPlayStateError" || msg.key.ends_with("_warning"), msg.text.starts_with("正在保存"));
+			continue;
+		}
+#endif
 		u8 opacity;
 		if (time_passed < OSD_FADE_IN_TIME)
 			opacity = static_cast<u8>((time_passed / OSD_FADE_IN_TIME) * 255.0f);
@@ -1222,6 +1242,13 @@ void ImGuiManager::DrawOSDMessages(Common::Timer::Value current_time)
 	}
 }
 
+#if defined(_WIN32) && defined(ENABLE_LIBRETRO)
+extern "C" __declspec(dllexport) void wo_ps2_notice(const char* message, bool error)
+{
+	Host::AddKeyedOSDMessage(error ? "WoPlayStateError" : "WoPlayState", message);
+}
+#endif
+
 void ImGuiManager::RenderOSD()
 {
 	// acquire for IO.MousePos.
@@ -1245,7 +1272,27 @@ void ImGuiManager::RenderOSD()
 	{
 		// Don't draw OSD when we're just running big picture.
 		if (VMManager::HasValidVM())
+		{
+#ifdef WOPLAY_GAME_HUD
+			if (PlayHUD::Active())
+			{
+#ifdef _WIN32
+				const bool turbo = PlayHUD::Turbo();
+				const float rate = 2.0f;
+#else
+				if (wo_nx_menu_seen())
+					WoPlayHud::hintDone = true;
+				const bool turbo = PlayHUD::Turbo();
+				const float rate = VMManager::GetTargetSpeed();
+#endif
+				const bool internal = PerformanceMetrics::IsInternalFPSValid();
+				const float output = PerformanceMetrics::GetFPS();
+				WoPlayHud::begin(GSConfig.OsdShowFPS, internal ? PerformanceMetrics::GetInternalFPS() : output,
+					internal ? output : 0, PerformanceMetrics::GetSpeed(), turbo, rate, PlayHUD::Shortcut);
+			}
+#endif
 			RenderOverlays();
+		}
 
 		DrawOSDMessages(current_time);
 	}
@@ -1256,6 +1303,10 @@ void ImGuiManager::RenderOSD()
 
 bool ImGuiManager::HasPresentableOverlayContent()
 {
+#ifdef WOPLAY_GAME_HUD
+	if (PlayHUD::Active() && (!WoPlayHud::hintDone || GSConfig.OsdShowFPS || PlayHUD::Turbo()))
+		return true;
+#endif
 	// Posted messages can be pushed from any thread, so this one read needs the lock. Active
 	// messages and the FullscreenUI state below are GS-thread-only and are read without it — this
 	// runs on the GS thread (from the present path), the same thread that drains and draws them.
