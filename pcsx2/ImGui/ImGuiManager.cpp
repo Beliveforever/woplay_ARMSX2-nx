@@ -1285,10 +1285,9 @@ void ImGuiManager::RenderOSD()
 				const bool turbo = PlayHUD::Turbo();
 				const float rate = VMManager::GetTargetSpeed();
 #endif
-				const bool internal = PerformanceMetrics::IsInternalFPSValid();
-				const float output = PerformanceMetrics::GetFPS();
-				WoPlayHud::begin(GSConfig.OsdShowFPS, internal ? PerformanceMetrics::GetInternalFPS() : output,
-					internal ? output : 0, PerformanceMetrics::GetSpeed(), turbo, rate, PlayHUD::Shortcut);
+				const bool right_occupied = GSConfig.OsdPerformancePos == OsdOverlayPos::TopRight &&
+					(GSConfig.OsdShowFPS || GSConfig.OsdShowVPS || GSConfig.OsdShowSpeed);
+				WoPlayHud::begin(turbo, rate, right_occupied, PlayHUD::Shortcut);
 			}
 #endif
 			RenderOverlays();

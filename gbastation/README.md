@@ -18,7 +18,7 @@
 
 ## 游戏内显示和布局
 
-- 启动后右下角短暂显示打开菜单的按键。Switch 默认 ZL + ZR，跟随按键设置。Windows 可用 F1。画面页可开启帧率和运行速度显示。快进、即时存档和读档分别显示倍率、操作结果和档位。
+- 启动后右下角短暂显示打开菜单的按键。Switch 默认 ZL + ZR，跟随按键设置。Windows 可用 F1。画面页可开启核心原有的帧率显示。快进、即时存档和读档分别显示倍率、操作结果和档位。
 - 在暂停菜单的「画面 → 画面比例」选择「自定义」，打开「设置自定义画面」。拖动游戏画面调整位置，拖动边角缩放，也可以用数值按钮微调。确认后按游戏保存，取消放弃这次编辑。切换回固定比例会保留已保存的位置。无需启用遮罩或着色器。
 - Switch 真机使用默认构建。Eden 若因 NVK 上传指令导致菜单黑屏，可单独构建测试版，运行 `WOPLAY_PACKAGE=build-switch-vulkan/eden-test.zip bash gbastation/build-switch.sh -DWOPLAY_EDEN_COPY_ENGINE=ON`。再次构建真机包时传入 `-DWOPLAY_EDEN_COPY_ENGINE=OFF` 清除 CMake 缓存中的开关。
 

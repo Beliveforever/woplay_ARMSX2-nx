@@ -2216,7 +2216,7 @@ void ImGuiManager::RenderOverlays()
 		DrawIndicatorsOverlay(position_y, scale, margin, spacing);
 	DrawInputRecordingOverlay(position_y, scale, margin, spacing);
 	DrawTextureReplacementsOverlay(position_y, scale, margin, spacing);
-	if (!woplay && GSConfig.OsdPerformancePos != OsdOverlayPos::None)
+	if (GSConfig.OsdPerformancePos != OsdOverlayPos::None)
 		DrawPerformanceOverlay(position_y, scale, margin, bottom_margin, spacing);
 	DrawSettingsOverlay(scale, margin, bottom_margin, spacing);
 	DrawShaderCompileIndicator(scale, margin, bottom_margin, spacing);

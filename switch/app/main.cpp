@@ -762,6 +762,7 @@ namespace
 		bool was_captured = false;
 		SwitchInput::TurboHotkey turbo;
 		u64 previous_menu_held = 0;
+		u64 menu_consumed = 0;
 		u32 previous_player1_style = 0;
 		std::array<RumbleDevice, NUM_LOCAL_PLAYERS> rumble{};
 #ifdef __SWITCH2__
@@ -828,9 +829,15 @@ namespace
 #ifndef __SWITCH2__
 			if (wo_nx_active())
 			{
+				// Sample menu buttons on this input thread, before pad remapping.
+				// Other buttons remain usable while the menu button is held.
+				if (captured)
+					menu_consumed = raw;
+				else
+					menu_consumed &= raw;
 				if (!(raw & turbo.consumed))
 					turbo.consumed = 0;
-				const u64 chord = wo_nx_turbo_mask(raw);
+				const u64 chord = wo_nx_turbo_mask(raw & ~menu_consumed);
 				turbo_pressed = chord && !turbo.consumed;
 				if (turbo_pressed)
 					turbo.consumed = chord;
@@ -848,6 +855,7 @@ namespace
 			}
 			// Use one routing snapshot for both directions, including after a GameShare role swap.
 			const auto routes = s_pad_ports.GetRoutes(guest_pad);
+			const u64 consumed = turbo.consumed | menu_consumed;
 			const bool playing = !captured && state == VMState::Running;
 			const bool feed = playing || (captured && !was_captured && VMManager::HasValidVM());
 			for (u32 slot = 0; slot < NUM_LOCAL_PLAYERS; ++slot)
@@ -856,8 +864,8 @@ namespace
 				if (feed && player != SwitchInput::NO_PAD)
 				{
 					const auto sample = slot == 0 ?
-						SwitchInput::MergeHandheld(turbo.consumed ? ReadPad(s_pads[0], turbo.consumed) : external,
-							ReadPad(s_handheld, turbo.consumed)) :
+						SwitchInput::MergeHandheld(consumed ? ReadPad(s_pads[0], consumed) : external,
+							ReadPad(s_handheld, consumed)) :
 						ReadPad(s_pads[slot]);
 					FeedGamePad(player, sample.buttons, sample.left, sample.right, captured, slot);
 				}
