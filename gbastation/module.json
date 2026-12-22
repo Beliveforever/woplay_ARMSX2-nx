@@ -1,5 +1,6 @@
 {
   "id": "armsx2",
+  "biosBySystem": true,
   "name": "ARMSX2",
   "nro": "armsx2.nro",
   "version": "1.0.1",

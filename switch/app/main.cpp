@@ -226,7 +226,7 @@ namespace
 		};
 		if (boot)
 		{
-			si.SetStringValue("Folders", "Bios", "sdmc:/WoPlay/system/ps2");
+			si.SetStringValue("Folders", "Bios", wo_bios_dir());
 			si.SetStringValue("Folders", "MemoryCards", wo_save_dir());
 			si.SetStringValue("Folders", "Savestates", wo_state_dir());
 			si.SetStringValue("Folders", "Cheats", wo_cheat_dir());

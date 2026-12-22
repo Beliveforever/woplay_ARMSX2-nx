@@ -9,7 +9,7 @@
 
 ## 文件约定
 
-- 核心包解压到 `WoPlay/modules/`，保留整个 `armsx2/`。使用前端传入的 `storagePathsVersion = 1` 会话路径。BIOS 由用户放入 `WoPlay/system/ps2/`，模拟器运行配置与缓存位于 `WoPlay/system/armsx2/`。
+- 核心包解压到 `WoPlay/modules/`，保留整个 `armsx2/`。使用前端传入的 `storagePathsVersion = 1` 会话路径。BIOS 由用户放入 `WoPlay/bios/ps2/`，模拟器运行配置与缓存位于 `WoPlay/system/armsx2/`。
 - 补帧组件使用 `WoPlay/system/common/lsfg/Lossless.dll`。MAKO 和 SMAA 可独立使用。切换 LSFG 总开关、快速启动和线程选项后重新进入游戏。
 - PS2 游戏内存档保留记忆卡文件名。两张默认卡为 `Mcd001.ps2` 和 `Mcd002.ps2`。每个游戏使用会话指定的存档目录。单 BIN 的 CUE 保留原登记，启动时传入 BIN。
 - Switch 延用原生 `.p2s`。先将新即时档写入同目录临时文件，再轮换已有档位。后台压缩默认关闭，读档与下一次存档前等待写入完成。
